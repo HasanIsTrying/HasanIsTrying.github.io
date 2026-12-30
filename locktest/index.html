@@ -39,7 +39,7 @@ input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
 </head>
 <body>
 <main>
-<h1>Lock screen test 3</h1>
+<h1>Lock screen test 4</h1>
 <p id="mode"></p>
 
 <section class="player" aria-label="Player">
@@ -82,7 +82,7 @@ const $ = id => document.getElementById(id);
 const audio = new Audio();
 audio.preload = 'auto';
 audio.loop = true;      // a song must never really end: iOS then stops the app's sound while locked
-const VERSION = 3, KEY = 'locktest-v3';
+const VERSION = 4, KEY = 'locktest-v3';
 const home = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 // "playback" tells iOS this is a music app, so the silent switch should not mute it
 try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
@@ -240,9 +240,19 @@ function lockButtons() {
   for (const a of ['seekbackward', 'seekforward']) try { navigator.mediaSession.setActionHandler(a, null); } catch {}
   fromLock('play', go); fromLock('pause', halt);
   fromLock('nexttrack', () => skip(1)); fromLock('previoustrack', () => skip(-1));
+  try { navigator.mediaSession.setActionHandler('seekto', e => { last = 0; audio.currentTime = e.seekTime; }); } catch {}
 }
 lockButtons();
 audio.addEventListener('playing', lockButtons);
+// Tell iOS the exact position, length and speed, so its slider can move smoothly by itself
+function tellPosition() {
+  const d = audio.duration;
+  if (!('mediaSession' in navigator) || !navigator.mediaSession.setPositionState || !(d > 0) || !isFinite(d)) return;
+  try { navigator.mediaSession.setPositionState({ duration: d, playbackRate: 1, position: Math.min(audio.currentTime, d) }); } catch {}
+}
+for (const e of ['loadedmetadata', 'playing', 'pause', 'seeked']) audio.addEventListener(e, tellPosition);
+let told = 0;
+audio.addEventListener('timeupdate', () => { if (Date.now() - told > 900) { told = Date.now(); tellPosition(); } });
 audio.addEventListener('seeked', () => { if (audio.currentTime > 0.5) log(`Jumped to ${Math.round(audio.currentTime)}s`); });
 
 /* ---------- judge what happened while locked ---------- */
