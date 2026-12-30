@@ -11,7 +11,9 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
 h1,h2,h3,p{margin:0}
 svg{display:block;flex:none}
 #app{position:fixed;inset:0;max-width:560px;margin:auto;overflow:hidden;background:var(--page)}
-.view{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding-bottom:calc(160px + var(--sab));scrollbar-width:none}
+.view{position:absolute;inset:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;background:var(--page);padding-bottom:calc(160px + var(--sab));scrollbar-width:none}
+.glide{transition:transform .26s cubic-bezier(.2,.8,.2,1)}
+#v-list.over{box-shadow:0 0 24px #0005}
 .top{background:var(--header);padding:calc(18px + var(--sat)) 20px 18px}
 h1{font-size:36px;font-weight:800;letter-spacing:-.02em;line-height:1.1;overflow-wrap:anywhere}
 .row1{display:flex;justify-content:space-between;align-items:center;gap:12px}

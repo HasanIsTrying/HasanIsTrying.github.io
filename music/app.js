@@ -4,7 +4,7 @@ import { ALL, ONE, OFF, moveItem } from './queue.js';
 import { addAll, addSamples } from './importer.js';
 import { LANGUAGES, sorting, unsorted, updatePlaylists, sortSongs, choose, tryAgain, pauseWhile } from './lang.js';
 
-export const VERSION = '1.2';
+export const VERSION = '1.3';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const count = n => `${n} song${n === 1 ? '' : 's'}`;
@@ -47,6 +47,7 @@ const P = {
 };
 
 /* ---------- pieces ---------- */
+let paging = null;             // the page change that is under way
 let view = 'songs', openList = null, editing = false, search = '', sheet = null, target = null, menuList = null;
 let nowOpen = false, training = false, busy = null, update = false, space = null;
 const picture = id => { const u = lib.thumbs.get(id); return u ? `<img src="${u}" alt="" loading="lazy" decoding="async">` : line(P.note, 22); };
@@ -86,7 +87,7 @@ function drawList() {
   const p = lib.playlist(openList);
   if (!p) { $('v-list').innerHTML = ''; if (view === 'list') view = 'lists'; return; }
   const songs = songsOf(p.songs);
-  $('v-list').innerHTML = `<div class="top"><div class="row1"><button class="ic" data-a="tab" data-v="lists" aria-label="Back to playlists" style="margin-left:-12px">${line(P.back)}</button><button class="small" data-a="edit">${editing ? 'Done' : 'Edit'}</button></div>`
+  $('v-list').innerHTML = `<div class="top"><div class="row1"><button class="ic" data-a="back" aria-label="Back to playlists" style="margin-left:-12px">${line(P.back)}</button><button class="small" data-a="edit">${editing ? 'Done' : 'Edit'}</button></div>`
     + (editing ? `<input class="name" id="plname" maxlength="60" aria-label="Playlist name" autocomplete="off" value="${esc(p.name)}">` : `<h1 dir="auto">${esc(p.name)}</h1><p>${count(songs.length)}</p>`) + '</div>'
     + (editing ? songs.map((s, n) => moveRow(s, 'list', n)).join('') : songs.length ? actions('plist', 'pmix') + songs.map(s => songRow(s, p.id)).join('')
       : '<p class="empty">Nothing here yet. Add songs below, or hold a song in Songs and drop it on this playlist.</p>')
@@ -167,6 +168,7 @@ function showSeek(share) {
 }
 
 function draw() {
+  if (paging) return;          // the swipe draws again when it ends
   for (const v of ['songs', 'lists', 'list', 'more']) $(`v-${v}`).hidden = v !== view;
   $('tabs').innerHTML = [['songs', 'Songs', 'note'], ['lists', 'Playlists', 'lists'], ['more', 'Settings', 'gear']].map(([v, n, p]) =>
     `<button data-a="tab" data-v="${v}"${v === view || (v === 'lists' && view === 'list') ? ' aria-current="page"' : ''}>${line(P[p], 22)}${n}</button>`).join('');
@@ -268,7 +270,7 @@ document.addEventListener('visibilitychange', () => { awake(); if (!document.hid
 let fromUnsorted = false;
 pauseWhile(() => !!busy);
 sorting.onChange = done => {
-  if (document.hidden || dragging || editing) return;
+  if (document.hidden || dragging || editing || paging) return;
   if (view === 'more') drawMore(); else if (view === 'lists') drawLists(); else if (view === 'list' && done) drawList();
 };
 const carryOn = () => { if (!document.hidden && !busy && lib.data.songs.some(s => !s.language)) sortSongs(); };
@@ -326,8 +328,9 @@ const addTo = (id, list) => {
   say(`Added to ${p.name}`);
 };
 const A = {
-  tab(d) { if (view === d.v) $(`v-${view}`).scrollTo({ top: 0, behavior: 'smooth' }); finishEdit(); view = d.v; if (view === 'more') measure(); draw(); },
-  list(d) { openList = d.i; editing = false; view = 'list'; $('v-list').scrollTop = 0; draw(); },
+  tab(d) { if (paging) return; if (view === d.v) $(`v-${view}`).scrollTo({ top: 0, behavior: 'smooth' }); finishEdit(); view = d.v; if (view === 'more') measure(); draw(); },
+  list(d) { if (paging) return; openList = d.i; editing = false; preparePage('list'); $('v-list').scrollTop = 0; slidePage(1, true); },
+  back() { if (paging) return; finishEdit(); preparePage('lists'); slidePage(0, true); },
   open: () => showNow(true), shut: () => showNow(false), close: closeSheet,
   toggle: () => player.toggle(), next: () => player.next(), prev: () => player.previous(),
   play(d) {
@@ -478,16 +481,54 @@ const letGo = e => {
 app.addEventListener('pointerup', letGo);
 app.addEventListener('pointercancel', letGo);
 
+/* ---------- swiping between pages ---------- */
+// Songs, Playlists and Settings lie side by side. An open playlist lies on top of Playlists,
+// and swiping right pulls it away again.
+const PAGES = ['songs', 'lists', 'more'], DRAW = { songs: drawSongs, lists: drawLists, list: drawList, more: drawMore };
+const beside = step => view === 'list' ? (step < 0 ? 'lists' : null) : PAGES[PAGES.indexOf(view) + step] ?? null;
+function preparePage(to) {
+  paging = { from: view, to, wide: app.clientWidth, left: PAGES.indexOf(to) < PAGES.indexOf(view) };
+  DRAW[to]();
+  $(`v-${to}`).hidden = false;
+}
+// dx is how far the page on screen has moved
+function placePage(dx) {
+  const { from, to, wide, left } = paging, move = (v, x) => { $(`v-${v}`).style.transform = `translateX(${x}px)`; };
+  move(from, dx);
+  if (from === 'list') move(to, (dx - wide) * 0.3);          // the page below follows slowly
+  else move(to, dx + (left ? -wide : wide));
+}
+// Finishes the swipe. "at" is where an opening playlist starts: 1 is fully off the screen.
+function slidePage(at, arrive) {
+  const p = paging, pages = [$(`v-${p.from}`), $(`v-${p.to}`)], opening = p.to === 'list';
+  if (opening) { pages[1].style.transform = `translateX(${at * p.wide}px)`; pages[0].style.transform = 'none'; }
+  else if (!pages[0].style.transform) placePage(0);
+  $('v-list').classList.add('over');
+  pages[1].getBoundingClientRect();                          // start from here
+  for (const v of pages) v.classList.add('glide');
+  if (opening) { pages[1].style.transform = 'none'; pages[0].style.transform = `translateX(${-0.3 * p.wide}px)`; }
+  else placePage(arrive ? (p.from === 'list' || p.left ? p.wide : -p.wide) : 0);
+  p.done = true;
+  setTimeout(() => {
+    for (const v of pages) { v.classList.remove('glide'); v.style.transform = ''; }
+    $('v-list').classList.remove('over');
+    paging = null;
+    if (arrive) { if (p.from === 'list') editing = false; view = p.to; if (view === 'more') measure(); }
+    draw();
+  }, matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 270);
+}
+
 /* ---------- slide right to queue, hold to drop on a playlist, pull the player down ---------- */
 const ENOUGH = 80;
 let g = null;
 app.addEventListener('touchstart', e => {
   if (e.touches.length > 1) return stopTouch();
+  if (paging) return;
   const t = e.touches[0], row = e.target.closest('.view .sw'), cover = e.target.closest('#big');
   if (cover) { g = { kind: 'pull', x: t.clientX, y: t.clientY }; return; }
-  if (!row) return;
-  g = { kind: null, row, song: row.dataset.i, x: t.clientX, y: t.clientY };
-  g.timer = setTimeout(() => lift(), 420);
+  if (!e.target.closest('.view') || e.target.closest('.grip')) return;
+  g = { kind: null, row, song: row?.dataset.i, x: t.clientX, y: t.clientY, edge: t.clientX - app.getBoundingClientRect().left < 32, trail: [] };
+  if (row) g.timer = setTimeout(() => lift(), 420);
 }, { passive: true });
 app.addEventListener('touchmove', e => {
   if (!g) return;
@@ -497,9 +538,25 @@ app.addEventListener('touchmove', e => {
   if (!g.kind) {
     if (Math.hypot(dx, dy) < 9) return;
     clearTimeout(g.timer);
-    if (dx > Math.abs(dy) * 1.5 && g.x > 24) g.kind = 'slide'; else { g = null; return; }
+    const flat = Math.abs(dx) > Math.abs(dy) * 1.5;
+    if (flat && dx > 0 && g.row && !g.edge) g.kind = 'slide';
+    else {
+      const to = flat && beside(dx > 0 ? -1 : 1);
+      if (!to) { g = null; return; }
+      document.activeElement?.blur?.();
+      g.kind = 'page'; g.start = dx;
+      preparePage(to);
+      $('v-list').classList.add('over');
+    }
   }
   if (e.cancelable) e.preventDefault();
+  if (g.kind === 'page') {
+    const back = g.start > 0, x = back ? Math.max(0, dx - g.start) : Math.min(0, dx - g.start);
+    g.trail.push([e.timeStamp, x]);
+    if (g.trail.length > 6) g.trail.shift();
+    g.dx = x;
+    return placePage(x);
+  }
   g.dx = dx <= ENOUGH ? Math.max(0, dx) : ENOUGH + (dx - ENOUGH) * .3;
   g.row.lastElementChild.style.transform = `translateX(${g.dx}px)`;
   g.row.firstElementChild.style.width = `${Math.max(0, g.dx - 12)}px`;
@@ -529,6 +586,14 @@ function stopTouch(finished) {
   clearTimeout(was.timer);
   if (was.kind) swallow = Date.now() + 350;
   if (was.kind === 'pull') { swallow = 0; $('now').classList.remove('pull'); if (finished && was.dy > 110) showNow(false); else $('now').style.transform = ''; }
+  if (was.kind === 'page') {
+    // Far enough, or a quick flick in the same direction
+    const way = Math.sign(was.start), [t0, x0] = was.trail[0] ?? [0, 0], [t1, x1] = was.trail.at(-1) ?? [0, 0];
+    const speed = t1 > t0 ? (x1 - x0) / (t1 - t0) * way : 0, far = Math.abs(was.dx ?? 0) / paging.wide;
+    const arrive = !!finished && speed > -0.2 && (far > 0.4 || (speed > 0.35 && far > 0.04));
+    if (arrive) finishEdit();
+    slidePage(0, arrive);
+  }
   if (was.kind === 'slide') {
     const card = was.row.lastElementChild;
     if (finished && was.dx >= ENOUGH) queueSong(was.song);
