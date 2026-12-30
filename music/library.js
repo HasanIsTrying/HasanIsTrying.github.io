@@ -1,4 +1,4 @@
-// Songs and playlists, saved on this phone (IndexedDB). Nothing is ever sent anywhere.
+// Songs and playlists, saved on this phone (IndexedDB).
 let base;
 const open = () => base ??= new Promise((ok, no) => {
   const r = indexedDB.open('music-player', 1);
@@ -65,7 +65,8 @@ export const lib = {
       if (thumb) thumbs.put(thumb, song.id);
       kv.put(JSON.parse(JSON.stringify(next)), 'library');
     });
-    this.data = next;
+    this.data.songs = next.songs;
+    this.data.deleted = next.deleted;
     this.index();
     if (thumb) {
       if (this.thumbs.has(song.id)) URL.revokeObjectURL(this.thumbs.get(song.id));
@@ -104,6 +105,16 @@ export const lib = {
       else if (here.length) this.data.playlists.push({ id: crypto.randomUUID(), name: n.name, songs: here, key: n.key, received: here });
     }
     return this.save();
+  },
+  // One playlist with the songs of a .zip. The same .zip again adds to its playlist,
+  // but another .zip that happens to have the same name gets its own.
+  zipPlaylist(name, songs) {
+    for (let n = 1; ; n++) {
+      const title = n > 1 ? `${name} ${n}` : name, key = `zip:${title}`, old = this.data.playlists.find(p => p.key === key);
+      if (old && !old.received.some(x => songs.includes(x))) continue;
+      this.data.deletedPlaylists = this.data.deletedPlaylists.filter(x => x !== key);
+      return this.receive([{ key, name: title, songs: [...new Set([...(old?.received ?? []), ...songs])] }]).then(() => this.data.playlists.find(p => p.key === key));
+    }
   },
   forgetDeleted() { this.data.deleted = []; this.data.deletedPlaylists = []; return this.save(); }
 };

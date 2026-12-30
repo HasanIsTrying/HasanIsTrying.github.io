@@ -2,8 +2,9 @@ import { lib } from './library.js';
 import { player, log, report } from './player.js';
 import { ALL, ONE, OFF, moveItem } from './queue.js';
 import { addAll, addSamples } from './importer.js';
+import { LANGUAGES, sorting, unsorted, updatePlaylists, sortSongs, choose, tryAgain, pauseWhile } from './lang.js';
 
-export const VERSION = '1.1';
+export const VERSION = '1.2';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const count = n => `${n} song${n === 1 ? '' : 's'}`;
@@ -42,7 +43,7 @@ const P = {
   dots: 'M5 10a2 2 0 100 4 2 2 0 000-4zM12 10a2 2 0 100 4 2 2 0 000-4zM19 10a2 2 0 100 4 2 2 0 000-4z',
   note: 'M9 18V5l11-2v13M9 18a3 3 0 11-6 0 3 3 0 016 0zM20 16a3 3 0 11-6 0 3 3 0 016 0z', lists: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
   gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', plus: 'M12 5v14M5 12h14', pen: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4', bin: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5',
-  ok: 'M4 12l6 6L20 6', after: 'M4 6h16M4 12h10M4 18h10M18 11v8M14 15h8', back: 'M15 5l-7 7 7 7', train: 'M3 10v4M6 7v10M18 7v10M21 10v4M6 12h12'
+  ok: 'M4 12l6 6L20 6', after: 'M4 6h16M4 12h10M4 18h10M18 11v8M14 15h8', back: 'M15 5l-7 7 7 7', world: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18', train: 'M3 10v4M6 7v10M18 7v10M21 10v4M6 12h12'
 };
 
 /* ---------- pieces ---------- */
@@ -92,12 +93,22 @@ function drawList() {
     + `<button class="wide" data-a="addsongs">Add songs</button>${editing ? '<button class="wide alt" data-a="askdel">Delete playlist</button>' : ''}`;
 }
 
+const languageName = s => LANGUAGES[s.language] ?? ({ none: 'None', check: 'Not sure' }[s.language] ?? (s.language ? 'Another language' : 'Not checked yet'));
+function languageCard() {
+  const total = lib.data.songs.length, unclear = unsorted().length, left = lib.data.songs.filter(s => !s.language).length;
+  if (!total) return '';
+  const state = sorting.running && left ? `Checking, ${count(left)} to go.` : left ? 'Stopped. It needs a connection and carries on by itself.' : 'All songs are checked.';
+  return `<div class="card"><h2>Playlists by language</h2><p>Arabic, English, Spanish, Hebrew and German songs get their own playlists. A song in more than one language goes with most of the artist's songs.</p>${left ? `<div class="work"><i style="width:${Math.round((1 - left / total) * 100)}%"></i></div>` : ''}<p>${state}${unclear ? ` ${count(unclear)} couldn't be sorted.` : ''}</p>`
+    + (unclear ? '<button class="wide" data-a="unsorted">Choose for those songs</button><button class="wide alt" data-a="tryagain">Check them again</button>' : '')
+    + '<p>To find the language, the artist and title are looked up on lrclib.net, a free lyrics site. To change a song, tap its three dots, then Language.</p></div>';
+}
 const size = b => b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`;
 function drawMore() {
   const bytes = lib.data.songs.reduce((n, s) => n + (s.size || 0), 0), gone = lib.data.deleted.length + lib.data.deletedPlaylists.length;
   $('more').innerHTML = (update ? `<div class="card tip"><h2>A new version is ready</h2><button class="wide" data-a="restart">Restart the app</button></div>` : '') + progress()
     + `<div class="card"><h2>Your songs</h2><p>${count(lib.data.songs.length)}, ${size(bytes)} on this phone.${space ? ` About ${size(space)} left for the app.` : ''}</p><button class="wide" data-a="add">Add songs</button><p>Pick MP3, M4A or FLAC files, or a .zip with songs in it. Songs are copied into the app, so keep the originals. Deleting the app deletes its copies.</p>`
-    + (gone ? `<p>Songs you delete here aren't added again from the PC file.</p><button class="wide alt" data-a="allow">Allow them again</button>` : '') + '</div>'
+    + (gone ? `<p>Songs and automatic playlists you deleted don't come back by themselves.</p><button class="wide alt" data-a="allow">Allow them again</button>` : '') + '</div>'
+    + languageCard()
     + `<div class="card"><h2>Theme</h2><div class="themes">${Object.entries(THEMES).map(([id, [name]]) => { const c = colors(id); return `<button data-a="theme" data-v="${id}" aria-pressed="${id === theme}"><i style="background:${c.page}"><u style="height:26px;background:${c.header}"></u><u style="margin:10px 10px 0;height:8px;border-radius:4px;background:${c.text}"></u><u style="margin:7px 34px 0 10px;height:8px;border-radius:4px;background:${c.soft}"></u><u style="margin:9px 8px 0;height:18px;border-radius:7px;background:${c.player}"></u></i>${esc(name)}</button>`; }).join('')}</div></div>`
     + (lib.data.songs.some(s => s.sample) ? `<div class="card"><h2>Sample songs</h2><p>Music by Kevin MacLeod (incompetech.com), licensed under Creative Commons By Attribution 4.0.</p><button class="wide alt" data-a="nosamples">Remove sample songs</button></div>`
       : `<div class="card"><h2>Sample songs</h2><p>Three free songs to try the app with. They need a connection once.</p><button class="wide alt" data-a="samples">Add sample songs</button></div>`)
@@ -196,7 +207,7 @@ function openSheet(kind) {
     title = s.title;
     const list = lib.playlist(menuList);
     html = option('playnext', 'after', 'Play next') + option('addq', 'queue', 'Add to queue') + option('pick', 'plus', 'Add to playlist')
-      + (list ? option('unlist', 'x', `Remove from ${esc(list.name)}`) : '') + option('details', 'pen', 'Edit title and artist') + option('asksong', 'bin', 'Delete song');
+      + (list ? option('unlist', 'x', `Remove from ${esc(list.name)}`) : '') + option('language', 'world', `Language: ${languageName(s)}`) + option('details', 'pen', 'Edit title and artist') + option('asksong', 'bin', 'Delete song');
   } else if (kind === 'details') {
     title = 'Edit song';
     html = `<form class="form" id="df"><label for="dt">Title</label><input id="dt" dir="auto" maxlength="200" autocomplete="off" value="${esc(s.title)}"><label for="da">Artist</label><input id="da" dir="auto" maxlength="200" autocomplete="off" value="${esc(s.artist)}"><button class="wide">Save changes</button></form>`;
@@ -216,12 +227,18 @@ function openSheet(kind) {
   } else if (kind === 'newlist') {
     title = 'New playlist';
     html = '<form class="form" id="nf"><input id="nn" dir="auto" maxlength="60" placeholder="Playlist name" aria-label="Playlist name" autocomplete="off"><button class="wide">Create playlist</button></form>';
+  } else if (kind === 'language') {
+    title = 'Language';
+    html = `<p dir="auto">${esc(s.title)}, ${esc(s.artist)}</p>` + [...Object.entries(LANGUAGES), ['none', 'None of these']].map(([code, name]) => `<button class="opt${s.language === code ? ' on' : ''}" data-a="setlanguage" data-v="${code}">${name}</button>`).join('');
+  } else if (kind === 'unsorted') {
+    title = 'Choose the language';
+    html = unsorted().map(x => `<button class="opt" data-a="asklanguage" data-i="${x.id}">${words(x)}</button>`).join('');
   } else if (kind === 'result') {
     title = 'Some songs were left out';
     html = target.map(x => `<p dir="auto" style="margin-bottom:8px">${esc(x)}</p>`).join('') + '<button class="wide" data-a="close">OK</button>';
   }
   e.innerHTML = `<header><h2 dir="auto">${esc(title)}</h2><button class="ic" data-a="close" aria-label="Close">${line(P.x)}</button></header><div class="body">${html}</div>`;
-  e.className = `sheet open${kind === 'queue' || kind === 'addsongs' ? ' tall' : ''}`;
+  e.className = `sheet open${['queue', 'addsongs', 'unsorted'].includes(kind) ? ' tall' : ''}`;
   e.inert = false;
   $('shade').classList.add('open');
   e.querySelector('.body').scrollTop = top;
@@ -247,6 +264,17 @@ async function awake() {
 }
 document.addEventListener('visibilitychange', () => { awake(); if (!document.hidden && navigator.serviceWorker) navigator.serviceWorker.getRegistration().then(r => r?.update()).catch(() => {}); });
 
+/* ---------- languages ---------- */
+let fromUnsorted = false;
+pauseWhile(() => !!busy);
+sorting.onChange = done => {
+  if (document.hidden || dragging || editing) return;
+  if (view === 'more') drawMore(); else if (view === 'lists') drawLists(); else if (view === 'list' && done) drawList();
+};
+const carryOn = () => { if (!document.hidden && !busy && lib.data.songs.some(s => !s.language)) sortSongs(); };
+window.addEventListener('online', carryOn);
+document.addEventListener('visibilitychange', carryOn);
+
 /* ---------- adding songs ---------- */
 let lastDraw = 0;
 async function bring(work) {
@@ -269,7 +297,7 @@ async function bring(work) {
     keep?.release?.().catch(() => {});
     measure();
     if (!player.queue.current && lib.data.songs.length) player.start();
-    draw();
+    updatePlaylists().then(() => { draw(); sortSongs(); });
   }
 }
 $('files').addEventListener('change', async e => {
@@ -280,7 +308,7 @@ $('files').addEventListener('change', async e => {
   if (!r) return;
   log(`Added ${r.added}, already here ${r.same}, failed ${r.failed.length}`);
   for (const f of r.failed.slice(0, 5)) log(`Left out: ${f}`);
-  say(r.full ? `This phone is out of space. Added ${count(r.added)}.` : r.added ? `Added ${count(r.added)}` : r.same ? 'Those songs are already here' : 'Nothing was added');
+  say(r.full ? `This phone is out of space. Added ${count(r.added)}.` : r.playlists.length ? `Added ${count(r.added)}. Playlist: ${r.playlists.join(', ')}` : r.added ? `Added ${count(r.added)}` : r.same ? 'Those songs are already here' : 'Nothing was added');
   if (r.failed.length) { target = r.failed.slice(0, 50); openSheet('result'); }
 });
 async function measure() {
@@ -313,7 +341,7 @@ const A = {
   rep() { player.edit(q => q.cycleRepeat()); say({ [OFF]: 'Repeat off', [ALL]: 'Repeat all songs', [ONE]: 'Repeat this song' }[player.queue.repeat]); },
   queue: () => openSheet('queue'), sleep: () => openSheet('sleep'),
   train() { training = !training; player.onChange(); awake(); },
-  menu(d) { target = d.i; menuList = d.l || null; openSheet('menu'); },
+  menu(d) { fromUnsorted = false; target = d.i; menuList = d.l || null; openSheet('menu'); },
   playnext() { player.edit(q => q.playNext(target)); closeSheet(); say('Playing next'); },
   addq() { queueSong(target); closeSheet(); },
   pick: () => openSheet('pick'), details: () => openSheet('details'), asksong: () => openSheet('asksong'),
@@ -334,6 +362,15 @@ const A = {
     drawList();
   },
   unlist() { const p = lib.playlist(menuList); p.songs = p.songs.filter(x => x !== target); lib.save(); closeSheet(); draw(); say(`Removed from ${p.name}`); },
+  language: () => openSheet('language'), unsorted: () => openSheet('unsorted'),
+  asklanguage(d) { target = d.i; fromUnsorted = true; openSheet('language'); },
+  async setlanguage(d) {
+    const s = lib.song(target), more = await choose(target, d.v), back = fromUnsorted && unsorted().length;
+    if (back) openSheet('unsorted'); else { fromUnsorted = false; closeSheet(); }
+    draw();
+    say(`${LANGUAGES[d.v] ?? 'No language'} for ${s.title}${more ? ` and ${more} more by the same artist` : ''}`);
+  },
+  tryagain() { tryAgain(); drawMore(); },
   async dellist() { const p = lib.playlist(openList); editing = false; view = 'lists'; closeSheet(); await lib.deletePlaylist(p.id); draw(); say(`Deleted ${p.name}`); },
   async delsong() { const s = lib.song(target); closeSheet(); await player.delete([s.id]); draw(); say(`Deleted ${s.title}`); },
   setsleep(d) {
@@ -344,7 +381,7 @@ const A = {
   add: () => busy ? say('Still adding songs') : $('files').click(),
   async samples() { await bring(tell => addSamples(tell).then(() => true)) && say('Added 3 sample songs'); },
   async nosamples() { await player.delete(lib.data.songs.filter(s => s.sample).map(s => s.id)); draw(); say('Removed the sample songs'); },
-  allow() { lib.forgetDeleted(); drawMore(); say('Add the PC file again to get them back'); },
+  async allow() { await lib.forgetDeleted(); await updatePlaylists(); drawMore(); say('Allowed. Add the PC file again for its songs.'); },
   theme(d) { theme = d.v; remember('mp.theme', theme); paint(); drawMore(); },
   async report() {
     const text = [`Music Player ${VERSION}, ${home ? 'Home Screen' : 'browser'}, ${count(lib.data.songs.length)}`, navigator.userAgent, '', report()].join('\n');
@@ -369,6 +406,7 @@ document.addEventListener('submit', async e => {
     const title = $('dt').value.trim(), s = lib.song(target);
     if (!title) return $('dt').focus();
     Object.assign(s, { title, artist: $('da').value.trim() || 'Unknown artist', edited: true });
+    if (s.language === 'check') { delete s.language; sortSongs(); }
     lib.save(); closeSheet(); draw(); player.detailsChanged(); say('Changes saved');
   } else {
     const name = $('nn').value.trim();
@@ -516,6 +554,7 @@ paint();
 try { await lib.load(); player.start(); } catch (e) { log(`Library didn't open: ${e?.message}`); say("Couldn't open your songs. Close the app and open it again."); }
 draw();
 measure();
+carryOn();
 
 // Works offline, and picks up new versions by itself
 if ('serviceWorker' in navigator) {

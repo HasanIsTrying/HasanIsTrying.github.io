@@ -7,6 +7,7 @@
 //   songs/<id>.<ext>
 //   covers/<id>.jpg
 import { lib } from './library.js';
+import { LANGUAGES } from './lang.js';
 import { readTags, fromName } from './tags.js';
 
 export const TYPES = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', flac: 'audio/flac', wav: 'audio/wav' };
@@ -49,14 +50,14 @@ async function addFile(path, buffer) {
   const ext = extension(path), bytes = new Uint8Array(buffer);
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const id = [...hash.subarray(0, 16)].map(x => x.toString(16).padStart(2, '0')).join('');
-  if (lib.song(id)) return false;
+  if (lib.song(id)) return { id, isNew: false };
   const blob = new Blob([bytes], { type: TYPES[ext] }), tags = readTags(bytes), name = fromName(path.split('/').pop());
   const [cover, thumb] = await covers(tags.picture && new Blob([tags.picture]));
   await lib.put({
     id, ext, title: tags.title || name.title, artist: tags.artist || name.artist || 'Unknown artist',
     album: tags.album || '', duration: await length(blob), size: blob.size
   }, blob, cover, thumb);
-  return true;
+  return { id, isNew: true };
 }
 
 // Finds the entries of a .zip by its table at the end, without reading the whole file.
@@ -104,23 +105,30 @@ export async function unzip(file) {
 }
 
 // Any .zip with songs in it, also inside folders
-async function addPlainZip(zip, count, tell) {
+async function addPlainZip(zipName, zip, count, tell) {
   const songs = zip.names.filter(n => TYPES[extension(n)] && !n.startsWith('__MACOSX/') && !n.split('/').pop().startsWith('.'));
   if (!songs.length) throw new Error('No MP3, M4A, FLAC, AAC or WAV files in this .zip');
+  const ids = [];
+  const finish = async () => {
+    if (ids.length) count.playlists.push((await lib.zipPlaylist(zipName.replace(/\.zip$/i, '').replace(/_/g, ' ').trim() || 'Zip', [...new Set(ids)])).name);
+  };
   for (const [i, n] of songs.entries()) {
     tell(`Adding ${i + 1} of ${songs.length}`, i / songs.length);
     try {
-      if (await addFile(n, await zip.read(n))) count.added++; else count.same++;
+      const { id, isNew } = await addFile(n, await zip.read(n));
+      ids.push(id);
+      if (isNew) count.added++; else count.same++;
     } catch (e) {
-      if (e?.name === 'QuotaExceededError') throw e;
+      if (e?.name === 'QuotaExceededError') { await finish().catch(() => {}); throw e; }
       count.failed.push(`${n.split('/').pop()}: ${e?.message ?? e}`);
     }
   }
+  await finish();
 }
 
 async function addBundle(file, count, tell) {
   const zip = await unzip(file), raw = await zip.read('library.json');
-  if (!raw) return addPlainZip(zip, count, tell);
+  if (!raw) return addPlainZip(file.name, zip, count, tell);
   const info = JSON.parse(new TextDecoder().decode(raw));
   if (info.app !== 'local-music-player' || info.version !== 1) throw new Error("This .zip isn't from Music Sync");
   const skip = new Set(lib.data.deleted);
@@ -146,17 +154,23 @@ async function addBundle(file, count, tell) {
       count.failed.push(`${s.title}: ${e?.message ?? e}`);
     }
   }
-  await lib.receive((info.playlists ?? []).map(p => ({ ...p, songs: p.songs.map(x => same.get(x) ?? x) })));
+  const lists = (info.playlists ?? []).map(p => ({ ...p, songs: p.songs.map(x => same.get(x) ?? x) }));
+  // The PC has already listened for the language, so take its word unless the person chose one
+  for (const p of lists) {
+    const code = p.key.match(/^language:(\w+)$/)?.[1];
+    if (code) for (const id of p.songs) { const s = lib.song(id); if (s && s.languageBy !== 'you') { s.language = code; s.languageBy = 'pc'; } }
+  }
+  await lib.receive(lists.filter(p => !LANGUAGES[p.key.replace('language:', '')]));
 }
 
 export async function addAll(files, tell) {
-  const count = { added: 0, same: 0, failed: [] };
+  const count = { added: 0, same: 0, failed: [], playlists: [] };
   for (const [i, f] of files.entries()) {
     tell(files.length > 1 ? `Adding ${i + 1} of ${files.length}` : 'Adding', i / files.length);
     try {
       if (extension(f.name) === 'zip') await addBundle(f, count, tell);
       else if (!TYPES[extension(f.name)]) throw new Error('Not a song or .zip file');
-      else if (await addFile(f.name, await f.arrayBuffer())) count.added++;
+      else if ((await addFile(f.name, await f.arrayBuffer())).isNew) count.added++;
       else count.same++;
     } catch (e) {
       if (e?.name === 'QuotaExceededError') { count.full = true; break; }
