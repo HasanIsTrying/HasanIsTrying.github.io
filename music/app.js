@@ -1,0 +1,528 @@
+import { lib } from './library.js';
+import { player, log, report } from './player.js';
+import { ALL, ONE, OFF, moveItem } from './queue.js';
+import { addAll, addSamples } from './importer.js';
+
+export const VERSION = '1.0';
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const count = n => `${n} song${n === 1 ? '' : 's'}`;
+const mmss = s => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
+const home = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const isPhone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+/* ---------- themes, the same five as the iPhone app ---------- */
+const KEYS = ['page', 'header', 'accent', 'onaccent', 'current', 'player', 'surface', 'text', 'soft', 'strong', 'onstrong'];
+const THEMES = {
+  sunny: ['Sunny', false, 'FFF6DC FFD700 FFD700 000000 FFD700 00ADFF FFFFFF 000000 4A4533 06008B FFFFFF'],
+  purple: ['Purple night', true, '08060D 35136B A970FF 000000 35136B 3F1A80 1E1730 FFFFFF C2B8D6 BB90FF 000000'],
+  green: ['Green night', true, '121212 1B1B1B 1ED760 000000 173D26 14532D 2A2A2A FFFFFF B8B8B8 1ED760 000000'],
+  ember: ['Ember', true, '15100D 5A2A0E FF8A2B 000000 4F260D 6B2F0C 2C211B FFFFFF D1BFB3 FF9F52 000000'],
+  rose: ['Rose', false, 'FFF0F3 FF9DB5 8A1035 FFFFFF FFC6D3 FF7D9C FFFFFF 000000 5C3A44 8A1035 FFFFFF']
+};
+const colors = id => Object.fromEntries(THEMES[id][2].split(' ').map((c, i) => [KEYS[i], `#${c}`]));
+const remember = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+const recall = k => { try { return localStorage.getItem(k); } catch { return null; } };
+let theme = THEMES[recall('mp.theme')] ? recall('mp.theme') : 'sunny';
+function paint() {
+  const c = colors(theme), style = document.documentElement.style;
+  for (const k of KEYS) style.setProperty(`--${k}`, c[k]);
+  style.setProperty('--slide', c.strong);
+  style.colorScheme = THEMES[theme][1] ? 'dark' : 'light';
+  document.querySelector('meta[name=theme-color]').content = view === 'player' ? c.player : c.header;
+}
+
+/* ---------- icons ---------- */
+const solid = (d, s = 24) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="${d}"/></svg>`;
+const line = (d, s = 24) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+const P = {
+  play: 'M7 3l14 9-14 9z', pause: 'M6 4h4v16H6zM14 4h4v16h-4z', next: 'M4 4l12 8-12 8zM17 4h3v16h-3z', prev: 'M20 4L8 12l12 8zM4 4h3v16H4z',
+  shuf: 'M3 6h3l11 12h4M3 18h3l4-4.5M13.5 9.500L17 6h4M18 3l3 3-3 3M18 15l3 3-3 3', rep: 'M4 11V9a3 3 0 013-3h13M17 3l3 3-3 3M20 13v2a3 3 0 01-3 3H4M7 21l-3-3 3-3',
+  queue: 'M4 6h16M4 12h16M4 18h9M17 16v5l4-2.500z', moon: 'M20 14A8 8 0 1110 4a7 7 0 0010 10z', down: 'M5 9l7 7 7-7', x: 'M6 6l12 12M18 6L6 18', grip: 'M5 9h14M5 15h14',
+  dots: 'M5 10a2 2 0 100 4 2 2 0 000-4zM12 10a2 2 0 100 4 2 2 0 000-4zM19 10a2 2 0 100 4 2 2 0 000-4z',
+  note: 'M9 18V5l11-2v13M9 18a3 3 0 11-6 0 3 3 0 016 0zM20 16a3 3 0 11-6 0 3 3 0 016 0z', lists: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', plus: 'M12 5v14M5 12h14', pen: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4', bin: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5',
+  ok: 'M4 12l6 6L20 6', after: 'M4 6h16M4 12h10M4 18h10M18 11v8M14 15h8', back: 'M15 5l-7 7 7 7', train: 'M3 10v4M6 7v10M18 7v10M21 10v4M6 12h12'
+};
+
+/* ---------- pieces ---------- */
+let view = 'songs', openList = null, editing = false, search = '', sheet = null, target = null, menuList = null;
+let nowOpen = false, training = false, busy = null, update = false, space = null;
+const picture = id => { const u = lib.thumbs.get(id); return u ? `<img src="${u}" alt="" loading="lazy" decoding="async">` : line(P.note, 22); };
+const words = s => `<span class="art">${picture(s.id)}</span><span class="t"><b dir="auto">${esc(s.title)}</b><span dir="auto">${esc(s.artist)}</span></span>`;
+const songRow = (s, list = '') => `<div class="sw" data-i="${s.id}"><span class="hint">${line(P.queue)}</span><div class="song${s.id === player.queue.current ? ' on' : ''}"><button class="go" data-a="play" data-i="${s.id}" data-l="${list}">${words(s)}</button><button class="ic" data-a="menu" data-i="${s.id}" data-l="${list}" aria-label="More for ${esc(s.title)}">${solid(P.dots)}</button></div></div>`;
+const moveRow = (s, w, n) => s ? `<div class="song q" data-w="${w}" data-n="${n}"><button class="ic" data-a="drop" data-w="${w}" data-n="${n}" aria-label="Remove ${esc(s.title)}">${line(P.x, 20)}</button><div class="go">${words(s)}</div><button class="ic grip" aria-label="Move ${esc(s.title)}, use arrow keys">${line(P.grip)}</button></div>` : '';
+const mosaic = ids => { const l = ids.slice(0, ids.length > 3 ? 4 : 1); return `<span class="quad${l.length > 1 ? '' : ' one'}">${l.map(i => `<span>${picture(i)}</span>`).join('')}</span>`; };
+const songsOf = ids => ids.map(i => lib.song(i)).filter(Boolean);
+const found = () => { const f = search.toLowerCase().trim(); return lib.sorted().filter(s => !f || `${s.title} ${s.artist} ${s.album ?? ''}`.toLowerCase().includes(f)); };
+const actions = (a, b) => `<div class="acts"><button class="pill" data-a="${a}">${solid(P.play, 18)}Play</button><button class="pill alt" data-a="${b}">${line(P.shuf, 20)}Shuffle</button></div>`;
+
+let toastTimer;
+function say(text) {
+  $('toast').textContent = text;
+  $('toast').classList.add('open');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.remove('open'), 2400);
+}
+
+/* ---------- screens ---------- */
+function drawSongs() {
+  const list = found();
+  $('install').innerHTML = isPhone && !home ? `<div class="card tip"><h2>Install it first</h2><p>Tap Share, then Add to Home Screen, and open it from there. Songs you add here in Safari won't show up in the installed app.</p></div>` : '';
+  $('songs').innerHTML = progress() + (lib.data.songs.length
+    ? (list.length ? actions('all', 'mix') + list.map(s => songRow(s)).join('') : '<p class="empty">No songs match that. Try the artist name.</p>')
+    : busy ? '' : `<p class="empty">No songs yet. Add MP3 or M4A files from this phone, or the .zip that Music Sync makes on your PC.</p><button class="wide" data-a="add">Add songs</button><button class="wide alt" data-a="samples">Try 3 sample songs</button>`);
+}
+const progress = () => busy ? `<div class="card" role="status"><h2>${esc(busy.text)}</h2><p>Keep the app open until it's done.</p><div class="work"><i style="width:${Math.round(busy.share * 100)}%"></i></div></div>` : '';
+
+function drawLists() {
+  $('lists').innerHTML = lib.data.playlists.length
+    ? `<div class="grid">${lib.data.playlists.map(p => `<button class="pl" data-a="list" data-i="${p.id}">${mosaic(p.songs)}<span class="t"><b dir="auto">${esc(p.name)}</b><span>${count(p.songs.length)}</span></span></button>`).join('')}</div>`
+    : '<p class="empty">No playlists yet. Tap the plus to make one.</p>';
+}
+
+function drawList() {
+  const p = lib.playlist(openList);
+  if (!p) { $('v-list').innerHTML = ''; if (view === 'list') view = 'lists'; return; }
+  const songs = songsOf(p.songs);
+  $('v-list').innerHTML = `<div class="top"><div class="row1"><button class="ic" data-a="tab" data-v="lists" aria-label="Back to playlists" style="margin-left:-12px">${line(P.back)}</button><button class="small" data-a="edit">${editing ? 'Done' : 'Edit'}</button></div>`
+    + (editing ? `<input class="name" id="plname" maxlength="60" aria-label="Playlist name" autocomplete="off" value="${esc(p.name)}">` : `<h1 dir="auto">${esc(p.name)}</h1><p>${count(songs.length)}</p>`) + '</div>'
+    + (editing ? songs.map((s, n) => moveRow(s, 'list', n)).join('') : songs.length ? actions('plist', 'pmix') + songs.map(s => songRow(s, p.id)).join('')
+      : '<p class="empty">Nothing here yet. Add songs below, or hold a song in Songs and drop it on this playlist.</p>')
+    + `<button class="wide" data-a="addsongs">Add songs</button>${editing ? '<button class="wide alt" data-a="askdel">Delete playlist</button>' : ''}`;
+}
+
+const size = b => b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`;
+function drawMore() {
+  const bytes = lib.data.songs.reduce((n, s) => n + (s.size || 0), 0), gone = lib.data.deleted.length + lib.data.deletedPlaylists.length;
+  $('more').innerHTML = (update ? `<div class="card tip"><h2>A new version is ready</h2><button class="wide" data-a="restart">Restart the app</button></div>` : '') + progress()
+    + `<div class="card"><h2>Your songs</h2><p>${count(lib.data.songs.length)}, ${size(bytes)} on this phone.${space ? ` About ${size(space)} left for the app.` : ''}</p><button class="wide" data-a="add">Add songs</button><p>Pick MP3, M4A or FLAC files, or the .zip that Music Sync makes on your PC. Songs are copied into the app, so keep the originals. Deleting the app deletes its copies.</p>`
+    + (gone ? `<p>Songs you delete here aren't added again from the PC file.</p><button class="wide alt" data-a="allow">Allow them again</button>` : '') + '</div>'
+    + `<div class="card"><h2>Theme</h2><div class="themes">${Object.entries(THEMES).map(([id, [name]]) => { const c = colors(id); return `<button data-a="theme" data-v="${id}" aria-pressed="${id === theme}"><i style="background:${c.page}"><u style="height:26px;background:${c.header}"></u><u style="margin:10px 10px 0;height:8px;border-radius:4px;background:${c.text}"></u><u style="margin:7px 34px 0 10px;height:8px;border-radius:4px;background:${c.soft}"></u><u style="margin:9px 8px 0;height:18px;border-radius:7px;background:${c.player}"></u></i>${esc(name)}</button>`; }).join('')}</div></div>`
+    + (lib.data.songs.some(s => s.sample) ? `<div class="card"><h2>Sample songs</h2><p>Music by Kevin MacLeod (incompetech.com), licensed under Creative Commons By Attribution 4.0.</p><button class="wide alt" data-a="nosamples">Remove sample songs</button></div>`
+      : `<div class="card"><h2>Sample songs</h2><p>Three free songs to try the app with. They need a connection once.</p><button class="wide alt" data-a="samples">Add sample songs</button></div>`)
+    + `<div class="card"><h2>Playback report</h2><p>If the music ever stops by itself, copy this and send it to Claude. It lists song names and times.</p><button class="wide alt" data-a="report">Copy report</button></div>`
+    + `<p class="empty" style="font-size:14px">Version ${VERSION}</p>`;
+}
+
+const sleepText = () => player.sleep === null ? 'Sleep timer' : player.sleep === 'end' ? 'End of song' : `${mmss((player.sleep - Date.now()) / 1000)} left`;
+let coverFor = null, coverUrl = null;
+async function bigCover(id) {
+  if (coverFor === id) return;
+  coverFor = id;
+  const blob = await lib.cover(id).catch(() => null);
+  if (coverFor !== id) return;
+  if (coverUrl) URL.revokeObjectURL(coverUrl);
+  coverUrl = blob ? URL.createObjectURL(blob) : null;
+  const box = $('cover');
+  if (box && coverUrl) box.innerHTML = `<img src="${coverUrl}" alt="">`;
+}
+function drawNow() {
+  const s = player.song, q = player.queue;
+  $('mini').hidden = !s;
+  if (!s) { if (nowOpen) showNow(false); $('now').innerHTML = ''; return; }
+  $('miniinfo').innerHTML = words(s);
+  $('miniinfo').setAttribute('aria-label', `Now playing: ${s.title}, ${s.artist}`);
+  $('now').classList.toggle('train', training);
+  const repeat = ['off', 'all songs', 'this song'][q.repeat];
+  $('now').innerHTML = `<div class="row1"><button class="ic" data-a="shut" aria-label="Close player">${line(P.down, 28)}</button><p>Playing from<b dir="auto">${esc(q.source)}</b></p><button class="ic" data-a="menu" data-i="${s.id}" data-l="" aria-label="More for this song">${solid(P.dots)}</button></div>
+  <div class="big" id="big"><div id="cover">${coverFor === s.id && coverUrl ? `<img src="${coverUrl}" alt="">` : picture(s.id)}</div></div>
+  <h2 dir="auto">${esc(s.title)}</h2><p class="by" dir="auto">${esc(s.artist)}</p>
+  <div class="seek"><input type="range" id="seek" min="0" max="1000" step="1" aria-label="Song position"><div class="ends"><span id="el"></span><span id="re"></span></div></div>
+  <div class="ctl"><button class="ic tog" data-a="shuf" aria-label="Shuffle" aria-pressed="${q.shuffled}">${line(P.shuf)}</button><button class="ic" data-a="prev" aria-label="Previous song">${solid(P.prev, 32)}</button><button class="play" data-a="toggle" id="bigplay"></button><button class="ic" data-a="next" aria-label="Next song">${solid(P.next, 32)}</button><button class="ic tog" data-a="rep" aria-label="Repeat, ${repeat}" aria-pressed="${q.repeat !== OFF}">${q.repeat === ONE ? '<b>1</b>' : line(P.rep)}</button></div>
+  <div class="tools"><button class="more" data-a="queue">${line(P.queue, 22)}Queue</button><button class="more" data-a="sleep">${line(P.moon, 22)}<span id="slt"></span></button><button data-a="train">${line(P.train, 22)}${training ? 'Normal player' : 'Training'}</button></div>`;
+  bigCover(s.id);
+  tick();
+}
+let dragSeek = false;
+function tick() {
+  const d = player.duration, pos = player.position, share = d ? Math.min(1, pos / d) : 0;
+  $('minibar').style.width = `${share * 100}%`;
+  const s = $('seek');
+  if (s && !dragSeek) { s.value = share * 1000; showSeek(share); }
+  if ($('slt')) $('slt').textContent = sleepText();
+  for (const [b, z] of [[$('miniplay'), 26], [$('bigplay'), 34]]) if (b && b.dataset.s !== String(player.playing)) {
+    b.dataset.s = player.playing;
+    b.innerHTML = solid(player.playing ? P.pause : P.play, z);
+    b.setAttribute('aria-label', player.playing ? 'Pause' : 'Play');
+  }
+}
+function showSeek(share) {
+  const d = player.duration;
+  $('seek').style.setProperty('--p', `${share * 100}%`);
+  $('seek').setAttribute('aria-valuetext', mmss(share * d));
+  $('el').textContent = mmss(share * d);
+  $('re').textContent = `-${mmss(d - share * d)}`;
+}
+
+function draw() {
+  for (const v of ['songs', 'lists', 'list', 'more']) $(`v-${v}`).hidden = v !== view;
+  $('tabs').innerHTML = [['songs', 'Songs', 'note'], ['lists', 'Playlists', 'lists'], ['more', 'Settings', 'gear']].map(([v, n, p]) =>
+    `<button data-a="tab" data-v="${v}"${v === view || (v === 'lists' && view === 'list') ? ' aria-current="page"' : ''}>${line(P[p], 22)}${n}</button>`).join('');
+  ({ songs: drawSongs, lists: drawLists, list: drawList, more: drawMore })[view]();
+  drawNow();
+}
+// While music plays only the marked row and the player change, so long lists aren't rebuilt.
+let shown = '';
+player.onChange = () => {
+  if (document.hidden) return;
+  for (const r of document.querySelectorAll('.sw')) r.lastElementChild.classList.toggle('on', r.dataset.i === player.queue.current);
+  const s = player.song, now = JSON.stringify([s?.id, s?.title, s?.artist, player.queue.source, player.queue.shuffled, player.queue.repeat, training]);
+  if (now !== shown || !s) { shown = now; drawNow(); } else tick();
+  if (sheet === 'queue' && !dragging) openSheet('queue');
+};
+player.onTick = tick;
+player.say = say;
+
+/* ---------- panels ---------- */
+function openSheet(kind) {
+  $('toast').classList.remove('open');
+  const same = sheet === kind, e = $('sheet'), top = same ? e.querySelector('.body')?.scrollTop ?? 0 : 0, s = lib.song(target), q = player.queue;
+  sheet = kind;
+  let title = '', html = '';
+  const option = (a, icon, text, extra = '') => `<button class="opt" data-a="${a}" ${extra}>${line(P[icon])}${text}</button>`;
+  if (kind === 'queue') {
+    title = 'Queue';
+    html = player.song ? `<div class="lab">Now playing</div><div class="song on"><div class="go">${words(player.song)}</div></div>` : '';
+    if (q.user.length) html += `<div class="lab">Next in queue<button data-a="clear">Clear queue</button></div>${q.user.map((x, n) => moveRow(lib.song(x.song), 'user', n)).join('')}`;
+    // Long lists: the first 200 are enough to see and change
+    if (q.context.length) html += `<div class="lab" dir="auto">Next from: ${esc(q.source)}</div>${q.context.slice(0, 200).map((x, n) => moveRow(lib.song(x.song), 'context', n)).join('')}`;
+    if (q.context.length > 200) html += `<p class="empty">And ${count(q.context.length - 200)} more</p>`;
+  } else if (kind === 'sleep') {
+    title = 'Sleep timer';
+    html = [5, 15, 30, 45, 60].map(m => `<button class="opt" data-a="setsleep" data-m="${m}">${m} minutes</button>`).join('')
+      + `<button class="opt${player.sleep === 'end' ? ' on' : ''}" data-a="setsleep" data-m="end">End of this song</button>${player.sleep !== null ? '<button class="opt" data-a="setsleep" data-m="off">Turn off timer</button>' : ''}`;
+  } else if (kind === 'menu') {
+    title = s.title;
+    const list = lib.playlist(menuList);
+    html = option('playnext', 'after', 'Play next') + option('addq', 'queue', 'Add to queue') + option('pick', 'plus', 'Add to playlist')
+      + (list ? option('unlist', 'x', `Remove from ${esc(list.name)}`) : '') + option('details', 'pen', 'Edit title and artist') + option('asksong', 'bin', 'Delete song');
+  } else if (kind === 'details') {
+    title = 'Edit song';
+    html = `<form class="form" id="df"><label for="dt">Title</label><input id="dt" dir="auto" maxlength="200" autocomplete="off" value="${esc(s.title)}"><label for="da">Artist</label><input id="da" dir="auto" maxlength="200" autocomplete="off" value="${esc(s.artist)}"><button class="wide">Save changes</button></form>`;
+  } else if (kind === 'asksong') {
+    title = `Delete ${s.title}?`;
+    html = '<p>It leaves this phone, your queue and all playlists. Your original file stays where it is.</p><button class="wide" data-a="delsong">Delete song</button><button class="wide alt" data-a="close">Keep it</button>';
+  } else if (kind === 'askdel') {
+    title = `Delete ${lib.playlist(openList).name}?`;
+    html = '<p>Only the playlist goes. Its songs stay in Songs.</p><button class="wide" data-a="dellist">Delete playlist</button><button class="wide alt" data-a="close">Keep it</button>';
+  } else if (kind === 'addsongs') {
+    title = 'Add songs';
+    const has = new Set(lib.playlist(openList).songs);
+    html = lib.sorted().map(x => `<button class="opt sw" data-a="flip" data-i="${x.id}" aria-pressed="${has.has(x.id)}">${words(x)}<span class="tick">${line(has.has(x.id) ? P.ok : P.plus)}</span></button>`).join('') || '<p class="empty">Add songs to the app first.</p>';
+  } else if (kind === 'pick') {
+    title = 'Add to playlist';
+    html = lib.data.playlists.map(p => option('addto', 'lists', `<span dir="auto">${esc(p.name)}</span>`, `data-i="${p.id}"`)).join('') + option('newfor', 'plus', 'New playlist');
+  } else if (kind === 'newlist') {
+    title = 'New playlist';
+    html = '<form class="form" id="nf"><input id="nn" dir="auto" maxlength="60" placeholder="Playlist name" aria-label="Playlist name" autocomplete="off"><button class="wide">Create playlist</button></form>';
+  } else if (kind === 'result') {
+    title = 'Some songs were left out';
+    html = target.map(x => `<p dir="auto" style="margin-bottom:8px">${esc(x)}</p>`).join('') + '<button class="wide" data-a="close">OK</button>';
+  }
+  e.innerHTML = `<header><h2 dir="auto">${esc(title)}</h2><button class="ic" data-a="close" aria-label="Close">${line(P.x)}</button></header><div class="body">${html}</div>`;
+  e.className = `sheet open${kind === 'queue' || kind === 'addsongs' ? ' tall' : ''}`;
+  e.inert = false;
+  $('shade').classList.add('open');
+  e.querySelector('.body').scrollTop = top;
+  if (kind === 'newlist') $('nn').focus({ preventScroll: true });
+}
+function closeSheet() { sheet = null; $('sheet').classList.remove('open'); $('sheet').inert = true; $('shade').classList.remove('open'); document.activeElement?.blur?.(); }
+function showNow(open) {
+  nowOpen = open;
+  $('now').classList.toggle('open', open);
+  $('now').style.transform = '';
+  $('now').inert = !open;
+  document.querySelector('meta[name=theme-color]').content = colors(theme)[open ? 'player' : 'header'];
+  awake();
+}
+// Training: keep the screen on while the big buttons show
+let lock = null;
+async function awake() {
+  const need = training && nowOpen && !document.hidden;
+  try {
+    if (need && !lock) { lock = await navigator.wakeLock?.request('screen') ?? null; lock?.addEventListener('release', () => { lock = null; }); }
+    if (!need && lock) await lock.release();
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => { awake(); if (!document.hidden && navigator.serviceWorker) navigator.serviceWorker.getRegistration().then(r => r?.update()).catch(() => {}); });
+
+/* ---------- adding songs ---------- */
+let lastDraw = 0;
+async function bring(work) {
+  if (busy) return say('Still adding songs');
+  busy = { text: 'Getting ready', share: 0 };
+  navigator.storage?.persist?.().catch(() => {});
+  draw();
+  let keep = null;
+  try { keep = await navigator.wakeLock?.request('screen'); } catch {}
+  try {
+    return await work((text, share) => {
+      busy = { text, share };
+      if (Date.now() - lastDraw > 700) { lastDraw = Date.now(); if (!sheet && !dragging) ({ songs: drawSongs, more: drawMore })[view]?.(); }
+    });
+  } catch (e) {
+    log(`Adding failed: ${e.message}`);
+    say(e.name === 'QuotaExceededError' ? 'This phone is out of space' : `That didn't work. ${e.message}`);
+  } finally {
+    busy = null;
+    keep?.release?.().catch(() => {});
+    measure();
+    if (!player.queue.current && lib.data.songs.length) player.start();
+    draw();
+  }
+}
+$('files').addEventListener('change', async e => {
+  const files = [...e.target.files];
+  if (!files.length) return;
+  const r = await bring(tell => addAll(files, tell));
+  e.target.value = '';
+  if (!r) return;
+  log(`Added ${r.added}, already here ${r.same}, failed ${r.failed.length}`);
+  say(r.full ? `This phone is out of space. Added ${count(r.added)}.` : r.added ? `Added ${count(r.added)}` : r.same ? 'Those songs are already here' : 'Nothing was added');
+  if (r.failed.length) { target = r.failed.slice(0, 50); openSheet('result'); }
+});
+async function measure() {
+  try { const e = await navigator.storage.estimate(); space = e.quota - e.usage; if (view === 'more') drawMore(); } catch {}
+}
+
+/* ---------- what the buttons do ---------- */
+const editList = change => { const p = lib.playlist(openList); change(p); lib.save(); };
+const queueSong = id => { player.edit(q => q.enqueue(id)); say('Added to queue'); };
+const addTo = (id, list) => {
+  const p = lib.playlist(list);
+  if (p.songs.includes(id)) return say(`Already in ${p.name}`);
+  p.songs.push(id);
+  lib.save();
+  say(`Added to ${p.name}`);
+};
+const A = {
+  tab(d) { if (view === d.v) $(`v-${view}`).scrollTo({ top: 0, behavior: 'smooth' }); finishEdit(); view = d.v; if (view === 'more') measure(); draw(); },
+  list(d) { openList = d.i; editing = false; view = 'list'; $('v-list').scrollTop = 0; draw(); },
+  open: () => showNow(true), shut: () => showNow(false), close: closeSheet,
+  toggle: () => player.toggle(), next: () => player.next(), prev: () => player.previous(),
+  play(d) {
+    const p = lib.playlist(d.l), list = p ? songsOf(p.songs) : found();
+    player.play(d.i, list.map(s => s.id), p ? p.name : 'Songs');
+  },
+  all: () => player.play(null, found().map(s => s.id), 'Songs', false), mix: () => player.play(null, found().map(s => s.id), 'Songs', true),
+  plist() { const p = lib.playlist(openList); player.play(null, songsOf(p.songs).map(s => s.id), p.name, false); },
+  pmix() { const p = lib.playlist(openList); player.play(null, songsOf(p.songs).map(s => s.id), p.name, true); },
+  shuf: () => player.edit(q => q.toggleShuffle()),
+  rep() { player.edit(q => q.cycleRepeat()); say({ [OFF]: 'Repeat off', [ALL]: 'Repeat all songs', [ONE]: 'Repeat this song' }[player.queue.repeat]); },
+  queue: () => openSheet('queue'), sleep: () => openSheet('sleep'),
+  train() { training = !training; player.onChange(); awake(); },
+  menu(d) { target = d.i; menuList = d.l || null; openSheet('menu'); },
+  playnext() { player.edit(q => q.playNext(target)); closeSheet(); say('Playing next'); },
+  addq() { queueSong(target); closeSheet(); },
+  pick: () => openSheet('pick'), details: () => openSheet('details'), asksong: () => openSheet('asksong'),
+  addto(d) { closeSheet(); addTo(target, d.i); draw(); },
+  newlist() { target = null; openSheet('newlist'); }, newfor: () => openSheet('newlist'),
+  clear() { player.edit(q => q.clearUser()); },
+  drop(d) {
+    if (d.w === 'list') { editList(p => { p.songs = songsOf(p.songs).map(s => s.id); p.songs.splice(+d.n, 1); }); drawList(); }
+    else player.edit(q => q.removeItem(q[d.w][+d.n].id));
+  },
+  edit() { if (editing) finishEdit(); else editing = true; drawList(); },
+  addsongs: () => openSheet('addsongs'), askdel: () => openSheet('askdel'),
+  flip(d, b) {
+    let on;
+    editList(p => { const n = p.songs.indexOf(d.i); on = n < 0; on ? p.songs.push(d.i) : p.songs.splice(n, 1); });
+    b.setAttribute('aria-pressed', on);
+    b.querySelector('.tick').innerHTML = line(on ? P.ok : P.plus);
+    drawList();
+  },
+  unlist() { const p = lib.playlist(menuList); p.songs = p.songs.filter(x => x !== target); lib.save(); closeSheet(); draw(); say(`Removed from ${p.name}`); },
+  async dellist() { const p = lib.playlist(openList); editing = false; view = 'lists'; closeSheet(); await lib.deletePlaylist(p.id); draw(); say(`Deleted ${p.name}`); },
+  async delsong() { const s = lib.song(target); closeSheet(); await player.delete([s.id]); draw(); say(`Deleted ${s.title}`); },
+  setsleep(d) {
+    player.setSleep(d.m === 'off' ? null : d.m === 'end' ? 'end' : Date.now() + d.m * 60000);
+    closeSheet(); tick();
+    say(d.m === 'off' ? 'Sleep timer off' : d.m === 'end' ? 'Stops after this song' : `Stops in ${d.m} minutes`);
+  },
+  add: () => busy ? say('Still adding songs') : $('files').click(),
+  async samples() { await bring(tell => addSamples(tell).then(() => true)) && say('Added 3 sample songs'); },
+  async nosamples() { await player.delete(lib.data.songs.filter(s => s.sample).map(s => s.id)); draw(); say('Removed the sample songs'); },
+  allow() { lib.forgetDeleted(); drawMore(); say('Add the PC file again to get them back'); },
+  theme(d) { theme = d.v; remember('mp.theme', theme); paint(); drawMore(); },
+  async report() {
+    const text = [`Music Player ${VERSION}, ${home ? 'Home Screen' : 'browser'}, ${count(lib.data.songs.length)}`, navigator.userAgent, '', report()].join('\n');
+    try { await navigator.clipboard.writeText(text); say('Report copied'); } catch { say("Couldn't copy. Take a screenshot instead."); }
+  },
+  restart: () => location.reload()
+};
+function finishEdit() {
+  const name = $('plname')?.value.trim();
+  if (editing && name) editList(p => { p.name = name; });
+  editing = false;
+}
+let swallow = 0;
+document.addEventListener('click', e => {
+  if (Date.now() < swallow) { swallow = 0; e.preventDefault(); return; }
+  const b = e.target.closest('[data-a]');
+  if (b) A[b.dataset.a](b.dataset, b);
+});
+document.addEventListener('submit', async e => {
+  e.preventDefault();
+  if (e.target.id === 'df') {
+    const title = $('dt').value.trim(), s = lib.song(target);
+    if (!title) return $('dt').focus();
+    Object.assign(s, { title, artist: $('da').value.trim() || 'Unknown artist', edited: true });
+    lib.save(); closeSheet(); draw(); player.detailsChanged(); say('Changes saved');
+  } else {
+    const name = $('nn').value.trim();
+    if (!name) return $('nn').focus();
+    const p = lib.addPlaylist(name, target ? [target] : []);
+    closeSheet();
+    if (!target) { openList = p.id; view = 'list'; }
+    draw(); say(target ? `Added to ${name}` : `Created ${name}`);
+  }
+});
+document.addEventListener('input', e => {
+  if (e.target.id === 'find') { search = e.target.value; drawSongs(); }
+  if (e.target.id === 'seek') { dragSeek = true; showSeek(e.target.value / 1000); }
+});
+document.addEventListener('change', e => {
+  if (e.target.id === 'seek') { dragSeek = false; player.seek(e.target.value / 1000 * player.duration); }
+});
+$('find').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); });
+
+/* ---------- moving songs up and down ---------- */
+let dragging = null;
+function reorder(w, a, b) {
+  const length = w === 'list' ? songsOf(lib.playlist(openList).songs).length : player.queue[w].length;
+  b = Math.max(0, Math.min(length - 1, b));
+  if (w === 'list') { editList(p => { p.songs = songsOf(p.songs).map(s => s.id); moveItem(p.songs, a, b); }); drawList(); }
+  else player.edit(q => q.move(w, a, b));
+  return b;
+}
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') sheet ? closeSheet() : showNow(false);
+  const g = e.target.closest?.('.grip');
+  if (g && /^Arrow(Up|Down)$/.test(e.key)) {
+    e.preventDefault();
+    const { w, n } = g.parentNode.dataset, k = reorder(w, +n, +n + (e.key === 'ArrowUp' ? -1 : 1));
+    document.querySelector(`.q[data-w=${w}][data-n="${k}"] .grip`)?.focus();
+  }
+});
+const app = $('app');
+app.addEventListener('pointerdown', e => {
+  const g = e.target.closest('.grip');
+  if (!g) return;
+  const r = g.parentNode;
+  dragging = { r, y: e.clientY, h: r.offsetHeight, box: r.closest('.body, .view'), top: r.closest('.body, .view').scrollTop, now: e.clientY };
+  g.setPointerCapture(e.pointerId);
+  r.classList.add('drag');
+  requestAnimationFrame(follow);
+});
+app.addEventListener('pointermove', e => { if (dragging) dragging.now = e.clientY; });
+const moved = () => dragging.now - dragging.y + dragging.box.scrollTop - dragging.top;
+function follow() {
+  if (!dragging) return;
+  const { r, h, box, now } = dragging, b = box.getBoundingClientRect();
+  if (now < b.top + 70) box.scrollTop -= 7;
+  if (now > b.bottom - (box.classList.contains('view') ? 190 : 70)) box.scrollTop += 7;
+  const dy = moved(), n = +r.dataset.n, k = n + Math.round(dy / h);
+  r.style.transform = `translateY(${dy}px)`;
+  for (const o of box.querySelectorAll(`.q[data-w=${r.dataset.w}]`)) if (o !== r) {
+    const m = +o.dataset.n;
+    o.style.transform = m > n && m <= k ? `translateY(-${h}px)` : m < n && m >= k ? `translateY(${h}px)` : '';
+  }
+  requestAnimationFrame(follow);
+}
+const letGo = e => {
+  if (!dragging) return;
+  const { r, h } = dragging, n = +r.dataset.n, to = e.type === 'pointercancel' ? n : n + Math.round(moved() / h);
+  dragging = null;
+  reorder(r.dataset.w, n, to);
+};
+app.addEventListener('pointerup', letGo);
+app.addEventListener('pointercancel', letGo);
+
+/* ---------- slide right to queue, hold to drop on a playlist, pull the player down ---------- */
+const ENOUGH = 80;
+let g = null;
+app.addEventListener('touchstart', e => {
+  if (e.touches.length > 1) return stopTouch();
+  const t = e.touches[0], row = e.target.closest('.view .sw'), cover = e.target.closest('#big');
+  if (cover) { g = { kind: 'pull', x: t.clientX, y: t.clientY }; return; }
+  if (!row) return;
+  g = { kind: null, row, song: row.dataset.i, x: t.clientX, y: t.clientY };
+  g.timer = setTimeout(() => lift(), 420);
+}, { passive: true });
+app.addEventListener('touchmove', e => {
+  if (!g) return;
+  const t = e.touches[0], dx = t.clientX - g.x, dy = t.clientY - g.y;
+  if (g.kind === 'pull') { $('now').classList.add('pull'); $('now').style.transform = `translateY(${Math.max(0, dy)}px)`; g.dy = dy; return; }
+  if (g.kind === 'lift') { e.preventDefault(); return carry(t.clientX, t.clientY); }
+  if (!g.kind) {
+    if (Math.hypot(dx, dy) < 9) return;
+    clearTimeout(g.timer);
+    if (dx > Math.abs(dy) * 1.5 && g.x > 24) g.kind = 'slide'; else { g = null; return; }
+  }
+  if (e.cancelable) e.preventDefault();
+  g.dx = dx <= ENOUGH ? Math.max(0, dx) : ENOUGH + (dx - ENOUGH) * .3;
+  g.row.lastElementChild.style.transform = `translateX(${g.dx}px)`;
+  g.row.firstElementChild.style.width = `${Math.max(0, g.dx - 12)}px`;
+}, { passive: false });
+function lift() {
+  g.kind = 'lift';
+  const s = lib.song(g.song), c = document.createElement('div');
+  c.className = 'ghost';
+  c.innerHTML = words(s);
+  app.append(c);
+  g.ghost = c;
+  $('tray').innerHTML = `<p>Drop it on</p><div><span class="tgt" data-t="queue">Queue</span>${lib.data.playlists.map(p => `<span class="tgt" data-t="${p.id}" dir="auto">${esc(p.name)}</span>`).join('')}</div>`;
+  $('tray').classList.add('open');
+  carry(g.x, g.y);
+}
+function carry(x, y) {
+  const b = app.getBoundingClientRect();
+  g.ghost.style.transform = `translate(${x - b.left - 60}px,${y - b.top - 76}px)`;
+  const hit = document.elementFromPoint(x, y)?.closest('.tgt');
+  for (const o of $('tray').querySelectorAll('.tgt')) o.classList.toggle('hit', o === hit);
+  g.hit = hit?.dataset.t;
+}
+function stopTouch(finished) {
+  if (!g) return;
+  const was = g;
+  g = null;
+  clearTimeout(was.timer);
+  if (was.kind) swallow = Date.now() + 350;
+  if (was.kind === 'pull') { swallow = 0; $('now').classList.remove('pull'); if (finished && was.dy > 110) showNow(false); else $('now').style.transform = ''; }
+  if (was.kind === 'slide') {
+    const card = was.row.lastElementChild;
+    if (finished && was.dx >= ENOUGH) queueSong(was.song);
+    card.classList.add('back');
+    card.style.transform = '';
+    was.row.firstElementChild.style.width = '';
+    setTimeout(() => card.classList.remove('back'), 240);
+  }
+  if (was.kind === 'lift') {
+    was.ghost.remove();
+    $('tray').classList.remove('open');
+    if (finished && was.hit) was.hit === 'queue' ? queueSong(was.song) : (addTo(was.song, was.hit), view === 'songs' || draw());
+  }
+}
+app.addEventListener('touchend', () => stopTouch(true));
+app.addEventListener('touchcancel', () => stopTouch(false));
+document.addEventListener('contextmenu', e => { if (e.target.closest('.sw, .now')) e.preventDefault(); });
+
+/* ---------- start ---------- */
+$('addtop').innerHTML = $('newtop').innerHTML = line(P.plus, 22);
+$('mininext').innerHTML = solid(P.next);
+paint();
+try { await lib.load(); player.start(); } catch (e) { log(`Library didn't open: ${e?.message}`); say("Couldn't open your songs. Close the app and open it again."); }
+draw();
+measure();
+
+// Works offline, and picks up new versions by itself
+if ('serviceWorker' in navigator) {
+  const had = !!navigator.serviceWorker.controller, opened = Date.now();
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!had) return;
+    if (Date.now() - opened < 15000 && !player.playing && !busy && !sheet) location.reload();
+    else { update = true; if (view === 'more') drawMore(); }
+  });
+  navigator.serviceWorker.register('sw.js').catch(e => log(`Offline mode failed: ${e.message}`));
+}
