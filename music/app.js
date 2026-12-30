@@ -3,7 +3,7 @@ import { player, log, report } from './player.js';
 import { ALL, ONE, OFF, moveItem } from './queue.js';
 import { addAll, addSamples } from './importer.js';
 
-export const VERSION = '1.0';
+export const VERSION = '1.1';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const count = n => `${n} song${n === 1 ? '' : 's'}`;
@@ -71,7 +71,7 @@ function drawSongs() {
   $('install').innerHTML = isPhone && !home ? `<div class="card tip"><h2>Install it first</h2><p>Tap Share, then Add to Home Screen, and open it from there. Songs you add here in Safari won't show up in the installed app.</p></div>` : '';
   $('songs').innerHTML = progress() + (lib.data.songs.length
     ? (list.length ? actions('all', 'mix') + list.map(s => songRow(s)).join('') : '<p class="empty">No songs match that. Try the artist name.</p>')
-    : busy ? '' : `<p class="empty">No songs yet. Add MP3 or M4A files from this phone, or the .zip that Music Sync makes on your PC.</p><button class="wide" data-a="add">Add songs</button><button class="wide alt" data-a="samples">Try 3 sample songs</button>`);
+    : busy ? '' : `<p class="empty">No songs yet. Add MP3 or M4A files from this phone, or a .zip with songs in it.</p><button class="wide" data-a="add">Add songs</button><button class="wide alt" data-a="samples">Try 3 sample songs</button>`);
 }
 const progress = () => busy ? `<div class="card" role="status"><h2>${esc(busy.text)}</h2><p>Keep the app open until it's done.</p><div class="work"><i style="width:${Math.round(busy.share * 100)}%"></i></div></div>` : '';
 
@@ -96,7 +96,7 @@ const size = b => b > 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6
 function drawMore() {
   const bytes = lib.data.songs.reduce((n, s) => n + (s.size || 0), 0), gone = lib.data.deleted.length + lib.data.deletedPlaylists.length;
   $('more').innerHTML = (update ? `<div class="card tip"><h2>A new version is ready</h2><button class="wide" data-a="restart">Restart the app</button></div>` : '') + progress()
-    + `<div class="card"><h2>Your songs</h2><p>${count(lib.data.songs.length)}, ${size(bytes)} on this phone.${space ? ` About ${size(space)} left for the app.` : ''}</p><button class="wide" data-a="add">Add songs</button><p>Pick MP3, M4A or FLAC files, or the .zip that Music Sync makes on your PC. Songs are copied into the app, so keep the originals. Deleting the app deletes its copies.</p>`
+    + `<div class="card"><h2>Your songs</h2><p>${count(lib.data.songs.length)}, ${size(bytes)} on this phone.${space ? ` About ${size(space)} left for the app.` : ''}</p><button class="wide" data-a="add">Add songs</button><p>Pick MP3, M4A or FLAC files, or a .zip with songs in it. Songs are copied into the app, so keep the originals. Deleting the app deletes its copies.</p>`
     + (gone ? `<p>Songs you delete here aren't added again from the PC file.</p><button class="wide alt" data-a="allow">Allow them again</button>` : '') + '</div>'
     + `<div class="card"><h2>Theme</h2><div class="themes">${Object.entries(THEMES).map(([id, [name]]) => { const c = colors(id); return `<button data-a="theme" data-v="${id}" aria-pressed="${id === theme}"><i style="background:${c.page}"><u style="height:26px;background:${c.header}"></u><u style="margin:10px 10px 0;height:8px;border-radius:4px;background:${c.text}"></u><u style="margin:7px 34px 0 10px;height:8px;border-radius:4px;background:${c.soft}"></u><u style="margin:9px 8px 0;height:18px;border-radius:7px;background:${c.player}"></u></i>${esc(name)}</button>`; }).join('')}</div></div>`
     + (lib.data.songs.some(s => s.sample) ? `<div class="card"><h2>Sample songs</h2><p>Music by Kevin MacLeod (incompetech.com), licensed under Creative Commons By Attribution 4.0.</p><button class="wide alt" data-a="nosamples">Remove sample songs</button></div>`
@@ -279,6 +279,7 @@ $('files').addEventListener('change', async e => {
   e.target.value = '';
   if (!r) return;
   log(`Added ${r.added}, already here ${r.same}, failed ${r.failed.length}`);
+  for (const f of r.failed.slice(0, 5)) log(`Left out: ${f}`);
   say(r.full ? `This phone is out of space. Added ${count(r.added)}.` : r.added ? `Added ${count(r.added)}` : r.same ? 'Those songs are already here' : 'Nothing was added');
   if (r.failed.length) { target = r.failed.slice(0, 50); openSheet('result'); }
 });

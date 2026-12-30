@@ -1,6 +1,6 @@
-// Brings songs in: single files, or the one big file that Music Sync makes on the PC.
+// Brings songs in: single files, any .zip with songs in it, or the one that Music Sync makes on the PC.
 //
-// That file is a plain .zip without compression:
+// The Music Sync .zip also has the playlists:
 //   library.json        { app: "local-music-player", version: 1,
 //                         songs: [{ id, title, artist, album, ext, revision, duration }],
 //                         playlists: [{ key, name, songs: [id] }] }
@@ -45,14 +45,12 @@ function length(blob) {
   });
 }
 
-async function addFile(file) {
-  const ext = extension(file.name);
-  if (!TYPES[ext]) throw new Error('Not a song file');
-  const bytes = new Uint8Array(await file.arrayBuffer());
+async function addFile(path, buffer) {
+  const ext = extension(path), bytes = new Uint8Array(buffer);
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   const id = [...hash.subarray(0, 16)].map(x => x.toString(16).padStart(2, '0')).join('');
   if (lib.song(id)) return false;
-  const blob = new Blob([bytes], { type: TYPES[ext] }), tags = readTags(bytes), name = fromName(file.name);
+  const blob = new Blob([bytes], { type: TYPES[ext] }), tags = readTags(bytes), name = fromName(path.split('/').pop());
   const [cover, thumb] = await covers(tags.picture && new Blob([tags.picture]));
   await lib.put({
     id, ext, title: tags.title || name.title, artist: tags.artist || name.artist || 'Unknown artist',
@@ -77,7 +75,7 @@ export async function unzip(file) {
   for (let at = 0; count-- && at + 46 <= table.byteLength;) {
     const n = table.getUint16(at + 28, true), x = table.getUint16(at + 30, true), c = table.getUint16(at + 32, true);
     const name = text.decode(new Uint8Array(table.buffer, at + 46, n));
-    const entry = { packed: table.getUint16(at + 10, true) !== 0, size: table.getUint32(at + 20, true), at: table.getUint32(at + 42, true) };
+    const entry = { locked: table.getUint16(at + 8, true) & 1, method: table.getUint16(at + 10, true), size: table.getUint32(at + 20, true), at: table.getUint32(at + 42, true) };
     if (entry.at === 0xffffffff || entry.size === 0xffffffff) {
       for (let i = at + 46 + n, end = i + x; i + 4 <= end; i += 4 + table.getUint16(i + 2, true)) {
         if (table.getUint16(i, true) !== 1) continue;
@@ -95,20 +93,42 @@ export async function unzip(file) {
     async read(name) {
       const f = found.get(name);
       if (!f) return null;
-      if (f.packed) throw new Error('This .zip is compressed. Use the one Music Sync makes.');
+      if (f.locked) throw new Error('This .zip has a password');
+      if (f.method !== 0 && f.method !== 8) throw new Error('This kind of .zip compression is not supported');
       const head = await part(f.at, f.at + 30), begin = f.at + 30 + head.getUint16(26, true) + head.getUint16(28, true);
-      return file.slice(begin, begin + f.size).arrayBuffer();
+      const packed = file.slice(begin, begin + f.size);
+      if (f.method === 0) return packed.arrayBuffer();
+      return new Response(packed.stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
     }
   };
 }
 
+// Any .zip with songs in it, also inside folders
+async function addPlainZip(zip, count, tell) {
+  const songs = zip.names.filter(n => TYPES[extension(n)] && !n.startsWith('__MACOSX/') && !n.split('/').pop().startsWith('.'));
+  if (!songs.length) throw new Error('No MP3, M4A, FLAC, AAC or WAV files in this .zip');
+  for (const [i, n] of songs.entries()) {
+    tell(`Adding ${i + 1} of ${songs.length}`, i / songs.length);
+    try {
+      if (await addFile(n, await zip.read(n))) count.added++; else count.same++;
+    } catch (e) {
+      if (e?.name === 'QuotaExceededError') throw e;
+      count.failed.push(`${n.split('/').pop()}: ${e?.message ?? e}`);
+    }
+  }
+}
+
 async function addBundle(file, count, tell) {
   const zip = await unzip(file), raw = await zip.read('library.json');
-  if (!raw) throw new Error("This .zip isn't from Music Sync");
+  if (!raw) return addPlainZip(zip, count, tell);
   const info = JSON.parse(new TextDecoder().decode(raw));
   if (info.app !== 'local-music-player' || info.version !== 1) throw new Error("This .zip isn't from Music Sync");
   const skip = new Set(lib.data.deleted);
-  const waiting = info.songs.filter(s => /^[0-9a-z]{16,64}$/.test(s.id) && TYPES[s.ext] && !skip.has(s.id) && !(lib.song(s.id) && lib.song(s.id).revision === s.revision));
+  // Songs that were added by hand before are the same songs, so they aren't added twice
+  const key = s => `${s.title}|${s.artist || 'Unknown artist'}`.toLowerCase();
+  const byHand = new Map(lib.data.songs.filter(s => !s.revision).map(s => [key(s), s.id]));
+  const same = new Map(info.songs.filter(s => !lib.song(s.id) && byHand.has(key(s))).map(s => [s.id, byHand.get(key(s))]));
+  const waiting = info.songs.filter(s => /^[0-9a-z]{16,64}$/.test(s.id) && TYPES[s.ext] && !skip.has(s.id) && !same.has(s.id) && !(lib.song(s.id) && lib.song(s.id).revision === s.revision));
   count.same += info.songs.length - waiting.length;
   for (const [i, s] of waiting.entries()) {
     tell(`Adding ${i + 1} of ${waiting.length}`, i / waiting.length);
@@ -126,7 +146,7 @@ async function addBundle(file, count, tell) {
       count.failed.push(`${s.title}: ${e?.message ?? e}`);
     }
   }
-  await lib.receive(info.playlists ?? []);
+  await lib.receive((info.playlists ?? []).map(p => ({ ...p, songs: p.songs.map(x => same.get(x) ?? x) })));
 }
 
 export async function addAll(files, tell) {
@@ -135,7 +155,8 @@ export async function addAll(files, tell) {
     tell(files.length > 1 ? `Adding ${i + 1} of ${files.length}` : 'Adding', i / files.length);
     try {
       if (extension(f.name) === 'zip') await addBundle(f, count, tell);
-      else if (await addFile(f)) count.added++;
+      else if (!TYPES[extension(f.name)]) throw new Error('Not a song or .zip file');
+      else if (await addFile(f.name, await f.arrayBuffer())) count.added++;
       else count.same++;
     } catch (e) {
       if (e?.name === 'QuotaExceededError') { count.full = true; break; }
