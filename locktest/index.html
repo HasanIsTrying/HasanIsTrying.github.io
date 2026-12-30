@@ -39,7 +39,7 @@ input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
 </head>
 <body>
 <main>
-<h1>Lock screen test 2</h1>
+<h1>Lock screen test 3</h1>
 <p id="mode"></p>
 
 <section class="player" aria-label="Player">
@@ -56,7 +56,7 @@ input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
 <h2>Do this</h2>
 <ol>
   <li>Press Start test and lock the phone.</li>
-  <li>Wait 90 seconds. Tracks last 25 seconds. Track 1 opens with one beep, track 2 with two, and so on.</li>
+  <li>Leave it locked. Tracks last 40 seconds. Track 1 opens with one beep, track 2 with two, and so on.</li>
   <li>On the lock screen, press pause, play, next, then previous.</li>
   <li>Unlock, come back here and read the results.</li>
 </ol>
@@ -81,7 +81,8 @@ input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
 const $ = id => document.getElementById(id);
 const audio = new Audio();
 audio.preload = 'auto';
-const KEY = 'locktest-v1';
+audio.loop = true;      // a song must never really end: iOS then stops the app's sound while locked
+const VERSION = 3, KEY = 'locktest-v3';
 const home = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
 // "playback" tells iOS this is a music app, so the silent switch should not mute it
 try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
@@ -102,7 +103,7 @@ function log(msg) {
 
 /* ---------- built-in tracks, made in code ---------- */
 function tone(n) {
-  const rate = 22050, secs = 25, len = rate * secs;
+  const rate = 22050, secs = 40, len = rate * secs;
   const buf = new ArrayBuffer(44 + len * 2), v = new DataView(buf);
   const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
   str(0, 'RIFF'); v.setUint32(4, 36 + len * 2, true); str(8, 'WAVEfmt ');
@@ -154,12 +155,13 @@ function useSongs(songs) {
 
 /* ---------- player ---------- */
 let acc = 0;            // seconds played in tracks already left behind
+let last = 0, lastAt = 0, switching = false;   // last known position, used to spot the end of a song
 let moved = null;       // set when a track ended by itself
 let wantPlay = false, pausedAt = 0, pausedMs = 0;
 const played = () => acc + (audio.currentTime || 0);
 
-function load(i) {
-  acc += audio.currentTime || 0;
+function load(i, heard = audio.currentTime || 0) {
+  acc += heard; last = 0; lastAt = Date.now();
   at = (i + list.length) % list.length;
   audio.src = list[at].url;
   if ('mediaSession' in navigator && 'MediaMetadata' in window)
@@ -169,24 +171,53 @@ function go() {
   if (!started) { load(at); started = true; }
   wantPlay = true;
   if (pausedAt) { pausedMs += Date.now() - pausedAt; pausedAt = 0; }
-  audio.play().catch(e => log(`Play refused: ${e.name}`));
+  audio.play().catch(e => { if (e.name !== 'AbortError') { switching = false; log(`Play refused: ${e.name}`); } });
 }
 function halt() { wantPlay = false; if (!pausedAt) pausedAt = Date.now(); audio.pause(); }
 function skip(d) { load(at + d); started = true; go(); }
 
-audio.addEventListener('ended', () => {
+function advance(how) {
+  if (switching) return;
+  const heard = audio.duration || 0;
   moved = { hidden: document.hidden };
-  log(`${list[at].name} ended`);
-  load(at + 1);         // same audio element, no waiting: iOS is strict about this
+  log(`${list[at].name} finished (${how})`);
+  switching = true;
+  audio.pause();        // a pause keeps the sound session open, a real end closes it
+  load(at + 1, heard);
   go();
+}
+// Normal case: switch just before the end
+audio.addEventListener('timeupdate', () => {
+  if (switching || audio.paused) return;
+  const t = audio.currentTime, d = audio.duration;
+  if (d > 5 && t > 3 && d - t < 0.7) return advance('switched early');
+  last = t; lastAt = Date.now();
 });
+// Backup: the song looped back to the start before we could switch
+audio.addEventListener('seeking', () => {
+  if (switching || !wantPlay || !(audio.duration > 5)) return;
+  const guess = last + (Date.now() - lastAt) / 1000;
+  if (last > 3 && audio.currentTime < 1.5 && guess > audio.duration - 1.5) advance('looped');
+});
+audio.addEventListener('ended', () => advance('real end'));
 audio.addEventListener('playing', () => {
+  switching = false;
   log(`${list[at].name} playing`);
   if (moved && moved.hidden && S.away) S.away.auto++;
   moved = null;
   save();
 });
-audio.addEventListener('pause', () => { if (wantPlay && !audio.ended) log('Paused by iOS or another app'); });
+const sess = navigator.audioSession;
+audio.addEventListener('pause', () => {
+  if (wantPlay && !switching && audio.paused) log(`Paused by iOS or another app at ${Math.round(audio.currentTime)}s (sound: ${sess ? sess.state : 'unknown'})`);
+});
+// After a call, alarm or Siri, carry on by ourselves if iOS gives the sound back
+let sound = sess && sess.state;
+if (sess && 'onstatechange' in sess) sess.addEventListener('statechange', () => {
+  log(`Sound: ${sound} to ${sess.state}`);
+  if (sound === 'interrupted' && sess.state === 'active' && wantPlay && audio.paused) go();
+  sound = sess.state;
+});
 audio.addEventListener('error', () => { if (audio.src) log(`Cannot play ${list[at].name} (error ${audio.error && audio.error.code})`); });
 for (const e of ['play', 'pause', 'playing', 'timeupdate']) audio.addEventListener(e, () => {
   if ('mediaSession' in navigator) navigator.mediaSession.playbackState = audio.paused ? 'paused' : 'playing';
@@ -283,11 +314,16 @@ $('files').onchange = async e => {
 };
 $('clear').onclick = async () => { try { await store('readwrite', s => s.clear()); } catch {} useSongs([]); };
 $('copy').onclick = async () => {
-  const text = [`Test 2`, `Mode: ${home ? 'Home Screen' : 'browser tab'}`, navigator.userAgent, ...rows().map(([n, v]) => `${n}: ${word(v)}`), '', ...S.log].join('\n');
+  const text = [`Test ${VERSION}`, `Mode: ${home ? 'Home Screen' : 'browser tab'}`, navigator.userAgent, ...rows().map(([n, v]) => `${n}: ${word(v)}`), '', ...S.log].join('\n');
   try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; }
   catch { $('copy').textContent = 'Copy failed, take a screenshot'; }
   setTimeout(() => $('copy').textContent = 'Copy report', 2000);
 };
+// Get the newest version if the phone kept an old copy
+fetch(`${location.pathname}?t=${Date.now()}`, { cache: 'no-store' }).then(r => r.text()).then(t => {
+  const v = +(t.match(/VERSION = (\d+)/) || [])[1];
+  if (v > VERSION && !started) location.replace(`${location.pathname}?v=${v}`);
+}).catch(() => {});
 store('readonly', s => s.getAll()).then(s => { if (s && s.length && !started) useSongs(s); }).catch(() => {});
 draw();
 }
