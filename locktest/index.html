@@ -39,7 +39,7 @@ input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
 </head>
 <body>
 <main>
-<h1>Lock screen test</h1>
+<h1>Lock screen test 2</h1>
 <p id="mode"></p>
 
 <section class="player" aria-label="Player">
@@ -57,7 +57,7 @@ input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
 <ol>
   <li>Press Start test and lock the phone.</li>
   <li>Wait 90 seconds. Tracks last 25 seconds. Track 1 opens with one beep, track 2 with two, and so on.</li>
-  <li>On the lock screen, press pause, play, then next.</li>
+  <li>On the lock screen, press pause, play, next, then previous.</li>
   <li>Unlock, come back here and read the results.</li>
 </ol>
 
@@ -87,7 +87,7 @@ const home = navigator.standalone === true || matchMedia('(display-mode: standal
 try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
 
 /* ---------- saved test state ---------- */
-const fresh = () => ({ keep: null, next: null, buttons: null, reload: null, log: [], away: null });
+const fresh = () => ({ keep: null, next: null, buttons: null, skip: null, reload: null, log: [], away: null });
 let S = fresh();
 try { S = Object.assign(S, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
@@ -197,15 +197,22 @@ const fromLock = (name, fn) => {
   try {
     navigator.mediaSession.setActionHandler(name, () => {
       log(`Lock screen button: ${name}`);
-      if (document.hidden) { S.buttons = true; save(); }
+      if (document.hidden) { S[/track/.test(name) ? 'skip' : 'buttons'] = true; save(); }
       fn();
     });
   } catch {}
 };
-if ('mediaSession' in navigator) {
+// iOS ignores these if they are set before sound is playing, and then shows its own
+// 10-second buttons. So they are set again every time a track starts playing.
+function lockButtons() {
+  if (!('mediaSession' in navigator)) return;
+  for (const a of ['seekbackward', 'seekforward']) try { navigator.mediaSession.setActionHandler(a, null); } catch {}
   fromLock('play', go); fromLock('pause', halt);
   fromLock('nexttrack', () => skip(1)); fromLock('previoustrack', () => skip(-1));
 }
+lockButtons();
+audio.addEventListener('playing', lockButtons);
+audio.addEventListener('seeked', () => { if (audio.currentTime > 0.5) log(`Jumped to ${Math.round(audio.currentTime)}s`); });
 
 /* ---------- judge what happened while locked ---------- */
 document.addEventListener('visibilitychange', () => {
@@ -243,7 +250,8 @@ function drawPlayer() {
 const rows = () => [
   ['Music kept playing while locked', S.keep],
   ['Next song started by itself while locked', S.next],
-  ['Lock screen buttons worked', S.buttons],
+  ['Lock screen pause and play worked', S.buttons],
+  ['Lock screen next or previous worked', S.skip],
   ['App stayed open while locked', S.reload === null ? null : !S.reload]
 ];
 const word = v => v === null ? 'Not tested' : v ? 'Pass' : 'Fail';
@@ -275,7 +283,7 @@ $('files').onchange = async e => {
 };
 $('clear').onclick = async () => { try { await store('readwrite', s => s.clear()); } catch {} useSongs([]); };
 $('copy').onclick = async () => {
-  const text = [`Mode: ${home ? 'Home Screen' : 'browser tab'}`, navigator.userAgent, ...rows().map(([n, v]) => `${n}: ${word(v)}`), '', ...S.log].join('\n');
+  const text = [`Test 2`, `Mode: ${home ? 'Home Screen' : 'browser tab'}`, navigator.userAgent, ...rows().map(([n, v]) => `${n}: ${word(v)}`), '', ...S.log].join('\n');
   try { await navigator.clipboard.writeText(text); $('copy').textContent = 'Copied'; }
   catch { $('copy').textContent = 'Copy failed, take a screenshot'; }
   setTimeout(() => $('copy').textContent = 'Copy report', 2000);
