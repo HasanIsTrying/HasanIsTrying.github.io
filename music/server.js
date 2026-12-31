@@ -66,5 +66,6 @@ async function receive(match, tell) {
   if (match.size && have !== match.size) throw new Error("The song didn't arrive whole. Try again.");
   return new Blob(parts).arrayBuffer();
 }
-// Clearly the song that was asked for, so there is no need to choose
+// Clearly the song that was asked for, so there is no need to choose. Only when the artist was
+// given too: many songs share a title
 export const clear = matches => matches.length > 0 && matches[0].score >= 0.85 && matches[0].score - (matches[1]?.score ?? 0) >= 0.05;

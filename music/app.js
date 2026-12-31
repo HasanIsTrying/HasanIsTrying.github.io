@@ -5,7 +5,7 @@ import { addAll, addSamples, addFetched } from './importer.js';
 import * as pi from './server.js';
 import { LANGUAGES, sorting, unsorted, updatePlaylists, sortSongs, choose, tryAgain, pauseWhile } from './lang.js';
 
-export const VERSION = '1.7';
+export const VERSION = '1.8';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const count = n => `${n} song${n === 1 ? '' : 's'}`;
@@ -317,7 +317,7 @@ async function lookFor(title, artist) {
   } catch (e) { mine.note = e.message; }
   mine.busy = false;
   if (wanted !== mine || sheet !== 'fetch') return;
-  if (pi.clear(mine.matches)) return getMatch(mine.matches[0]);
+  if (artist && pi.clear(mine.matches)) return getMatch(mine.matches[0]);
   if (mine.matches.length) mine.note = 'Which one is it?';
   openSheet('fetch');
   loadPictures(mine);
