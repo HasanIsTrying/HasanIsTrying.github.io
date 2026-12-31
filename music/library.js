@@ -23,6 +23,18 @@ function merge(list, songs) {
   list.received = songs;
 }
 
+const { compare } = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const byTitle = (a, b) => compare(a.title, b.title);
+// The saved list is in the order the songs were added, so that needs no dates
+export const ORDERS = {
+  title: ['Title, A to Z', byTitle],
+  artist: ['Artist, A to Z', (a, b) => compare(a.artist, b.artist) || byTitle(a, b)],
+  newest: ['Newest first', (a, b, at) => at.get(b) - at.get(a)],
+  oldest: ['Oldest first', (a, b, at) => at.get(a) - at.get(b)],
+  plays: ['Most played', (a, b) => (b.plays ?? 0) - (a.plays ?? 0) || byTitle(a, b)],
+  recent: ['Recently played', (a, b) => (b.played ?? 0) - (a.played ?? 0) || byTitle(a, b)]
+};
+
 export const lib = {
   data: { songs: [], playlists: [], deleted: [], deletedPlaylists: [] },
   byId: new Map(),
@@ -44,7 +56,18 @@ export const lib = {
 
   song(id) { return this.byId.get(id); },
   playlist(id) { return this.data.playlists.find(p => p.id === id); },
-  sorted() { return [...this.data.songs].sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })); },
+  sorted(order = 'title') {
+    const at = new Map(this.data.songs.map((s, n) => [s, n]));
+    return [...this.data.songs].sort((a, b) => ORDERS[order][1](a, b, at));
+  },
+  // Counts one listen
+  heard(id) {
+    const s = this.song(id);
+    if (!s) return;
+    s.plays = (s.plays ?? 0) + 1;
+    s.played = Date.now();
+    return this.save();
+  },
   file(id) { return run(['files'], 'readonly', s => s.get(id)); },
   cover(id) { return run(['covers'], 'readonly', s => s.get(id)); },
 

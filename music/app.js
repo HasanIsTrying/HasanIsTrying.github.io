@@ -1,11 +1,11 @@
-import { lib } from './library.js';
+import { lib, ORDERS } from './library.js';
 import { player, log, report } from './player.js';
 import { ALL, ONE, OFF, moveItem } from './queue.js';
 import { addAll, addSamples, addFetched } from './importer.js';
 import * as pi from './server.js';
 import { LANGUAGES, sorting, unsorted, updatePlaylists, sortSongs, choose, tryAgain, pauseWhile } from './lang.js';
 
-export const VERSION = '1.6';
+export const VERSION = '1.7';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const count = n => `${n} song${n === 1 ? '' : 's'}`;
@@ -43,6 +43,7 @@ const P = {
   queue: 'M4 6h16M4 12h16M4 18h9M17 16v5l4-2.500z', moon: 'M20 14A8 8 0 1110 4a7 7 0 0010 10z', down: 'M5 9l7 7 7-7', x: 'M6 6l12 12M18 6L6 18', grip: 'M5 9h14M5 15h14',
   dots: 'M5 10a2 2 0 100 4 2 2 0 000-4zM12 10a2 2 0 100 4 2 2 0 000-4zM19 10a2 2 0 100 4 2 2 0 000-4z',
   note: 'M9 18V5l11-2v13M9 18a3 3 0 11-6 0 3 3 0 016 0zM20 16a3 3 0 11-6 0 3 3 0 016 0z', lists: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  sort: 'M7 4v16M3 16l4 4 4-4M13 6h8M13 12h6M13 18h4',
   gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', plus: 'M12 5v14M5 12h14', pen: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4', bin: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5',
   ok: 'M4 12l6 6L20 6', fetch: 'M7 18a5 5 0 01-.500-9.970A6 6 0 0118 9.500 4.300 4.300 0 0117.500 18M12 11v9M9 17l3 3 3-3', after: 'M4 6h16M4 12h10M4 18h10M18 11v8M14 15h8', back: 'M15 5l-7 7 7 7', world: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18', train: 'M3 10v4M6 7v10M18 7v10M21 10v4M6 12h12'
 };
@@ -52,12 +53,14 @@ let paging = null;             // the page change that is under way
 let view = 'songs', openList = null, editing = false, search = '', sheet = null, target = null, menuList = null;
 let nowOpen = false, training = false, busy = null, update = false, space = null;
 const picture = id => { const u = lib.thumbs.get(id); return u ? `<img src="${u}" alt="" loading="lazy" decoding="async">` : line(P.note, 22); };
-const words = s => `<span class="art">${picture(s.id)}</span><span class="t"><b dir="auto">${esc(s.title)}</b><span dir="auto">${esc(s.artist)}</span></span>`;
-const songRow = (s, list = '') => `<div class="sw" data-i="${s.id}"><span class="hint">${line(P.queue)}</span><div class="song${s.id === player.queue.current ? ' on' : ''}"><button class="go" data-a="play" data-i="${s.id}" data-l="${list}">${words(s)}</button><button class="ic" data-a="menu" data-i="${s.id}" data-l="${list}" aria-label="More for ${esc(s.title)}">${solid(P.dots)}</button></div></div>`;
+let order = ORDERS[recall('mp.sort')] ? recall('mp.sort') : 'title';
+const plays = s => s.plays ? `${s.plays} play${s.plays === 1 ? '' : 's'}` : 'not played yet';
+const words = (s, more = '') => `<span class="art">${picture(s.id)}</span><span class="t"><b dir="auto">${esc(s.title)}</b>${more ? `<span><bdi>${esc(s.artist)}</bdi>, ${more}</span>` : `<span dir="auto">${esc(s.artist)}</span>`}</span>`;
+const songRow = (s, list = '') => `<div class="sw" data-i="${s.id}"><span class="hint">${line(P.queue)}</span><div class="song${s.id === player.queue.current ? ' on' : ''}"><button class="go" data-a="play" data-i="${s.id}" data-l="${list}">${words(s, !list && order === 'plays' ? plays(s) : '')}</button><button class="ic" data-a="menu" data-i="${s.id}" data-l="${list}" aria-label="More for ${esc(s.title)}">${solid(P.dots)}</button></div></div>`;
 const moveRow = (s, w, n) => s ? `<div class="song q" data-w="${w}" data-n="${n}"><button class="ic" data-a="drop" data-w="${w}" data-n="${n}" aria-label="Remove ${esc(s.title)}">${line(P.x, 20)}</button><div class="go">${words(s)}</div><button class="ic grip" aria-label="Move ${esc(s.title)}, use arrow keys">${line(P.grip)}</button></div>` : '';
 const mosaic = ids => { const l = ids.slice(0, ids.length > 3 ? 4 : 1); return `<span class="quad${l.length > 1 ? '' : ' one'}">${l.map(i => `<span>${picture(i)}</span>`).join('')}</span>`; };
 const songsOf = ids => ids.map(i => lib.song(i)).filter(Boolean);
-const found = () => { const f = search.toLowerCase().trim(); return lib.sorted().filter(s => !f || `${s.title} ${s.artist} ${s.album ?? ''}`.toLowerCase().includes(f)); };
+const found = () => { const f = search.toLowerCase().trim(); return lib.sorted(order).filter(s => !f || `${s.title} ${s.artist} ${s.album ?? ''}`.toLowerCase().includes(f)); };
 const actions = (a, b) => `<div class="acts"><button class="pill" data-a="${a}">${solid(P.play, 18)}Play</button><button class="pill alt" data-a="${b}">${line(P.shuf, 20)}Shuffle</button></div>`;
 
 let toastTimer;
@@ -73,7 +76,7 @@ function drawSongs() {
   const list = found();
   $('install').innerHTML = (isPhone && !home ? `<div class="card tip"><h2>Install it first</h2><p>Tap Share, then Add to Home Screen, and open it from there. Songs you add here in Safari won't show up in the installed app.</p></div>` : '') + loginCard();
   $('songs').innerHTML = progress() + (lib.data.songs.length
-    ? (list.length ? actions('all', 'mix') + list.map(s => songRow(s)).join('') : `<p class="empty">No songs on this phone match that.</p><button class="wide" data-a="fetch">Fetch it from your server</button>`)
+    ? (list.length ? actions('all', 'mix') + `<button class="sort" data-a="sort" aria-label="Sort songs, now ${ORDERS[order][0]}">${line(P.sort, 20)}${ORDERS[order][0]}</button>` + list.map(s => songRow(s)).join('') : `<p class="empty">No songs on this phone match that.</p><button class="wide" data-a="fetch">Fetch it from your server</button>`)
     : busy ? '' : `<p class="empty">No songs yet. Add MP3 or M4A files from this phone, or a .zip with songs in it.</p><button class="wide" data-a="add">Add songs</button><button class="wide alt" data-a="samples">Try 3 sample songs</button>`);
 }
 const progress = () => busy ? `<div class="card" role="status"><h2>${esc(busy.text)}</h2><p>Keep the app open until it's done.</p><div class="work"><i style="width:${Math.round(busy.share * 100)}%"></i></div></div>` : '';
@@ -235,6 +238,9 @@ function openSheet(kind) {
     title = 'Add songs';
     const has = new Set(lib.playlist(openList).songs);
     html = lib.sorted().map(x => `<button class="opt sw" data-a="flip" data-i="${x.id}" aria-pressed="${has.has(x.id)}">${words(x)}<span class="tick">${line(has.has(x.id) ? P.ok : P.plus)}</span></button>`).join('') || '<p class="empty">Add songs to the app first.</p>';
+  } else if (kind === 'sort') {
+    title = 'Sort songs';
+    html = Object.entries(ORDERS).map(([id, [name]]) => `<button class="opt${id === order ? ' on' : ''}" data-a="setsort" data-v="${id}" aria-pressed="${id === order}">${name}</button>`).join('');
   } else if (kind === 'pick') {
     title = 'Add to playlist';
     html = lib.data.playlists.map(p => option('addto', 'lists', `<span dir="auto">${esc(p.name)}</span>`, `data-i="${p.id}"`)).join('') + option('newfor', 'plus', 'New playlist');
@@ -455,6 +461,8 @@ const A = {
   },
   getmatch: d => getMatch(wanted.matches[+d.n]),
   serverset: () => openSheet('serverset'),
+  sort: () => openSheet('sort'),
+  setsort(d) { order = d.v; remember('mp.sort', order); closeSheet(); drawSongs(); $('v-songs').scrollTo({ top: 0 }); },
   async checklogin() {
     try { await pi.hello(); } catch (e) { return say(e.message); }
     draw(); say(pi.server.login ? "Your server doesn't have a new file yet" : 'Your server has the new file');

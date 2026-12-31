@@ -107,6 +107,7 @@ let want = false;              // the person wants music
 let switching = false;
 let waitingAt = null;          // where to begin once the song is open
 let last = 0, lastAt = 0;      // last known position, to notice the end of a song
+let heard = 0;                 // seconds really listened to, or null once this listen is counted
 let failed = 0;
 let allowed = false;           // iOS has let this element play once
 let cutOff = false;            // a call or another app stopped the music
@@ -146,7 +147,7 @@ function swap(id, url, play) {
   switching = play;
   audio.pause();               // a pause keeps the sound open, a real end closes it
   loaded = id;
-  last = 0; lastAt = Date.now();
+  last = 0; lastAt = Date.now(); heard = 0;
   audio.src = url;
   if (play) begin();
   lockScreen();
@@ -200,6 +201,10 @@ audio.addEventListener('timeupdate', () => {
   if (!switching && !audio.paused && loaded) {
     const t = audio.currentTime, d = audio.duration;
     if (d > 5 && t > 3 && d - t < EARLY && !repeats()) return finish('switched early');
+    // A listen counts after 30 seconds, or half of a short song. Jumping ahead doesn't add to it
+    if (last > 3 && t < 3) heard = 0;            // on repeat, each round is a new listen
+    else if (heard !== null && t > last && t - last < 5) heard += t - last;
+    if (heard !== null && d > 0 && heard >= Math.min(30, d / 2)) { heard = null; lib.heard(loaded)?.catch(e => log(`Couldn't save a listen: ${e?.message}`)); }
     last = t; lastAt = Date.now();
     if (Math.abs(t - savedAt) > 5) savePosition();
   }
