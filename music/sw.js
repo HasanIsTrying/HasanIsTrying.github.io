@@ -1,7 +1,7 @@
 // Keeps the app itself on the phone, so it opens without a connection.
 // Change VERSION with every release: phones then fetch the new files.
-const VERSION = 'music-1.3';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'player.js', 'queue.js', 'library.js', 'importer.js', 'tags.js', 'lang.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const VERSION = 'music-1.4';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'player.js', 'queue.js', 'library.js', 'importer.js', 'tags.js', 'lang.js', 'server.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil((async () => {

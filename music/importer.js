@@ -46,6 +46,11 @@ function length(blob) {
   });
 }
 
+// One song that came from the person's own server
+export const addFetched = (match, buffer) => {
+  if (!TYPES[match.ext]) throw new Error("This phone can't play that kind of file");
+  return addFile(`${match.artist} - ${match.title}.${match.ext}`.replace(/\//g, '-'), buffer);
+};
 async function addFile(path, buffer) {
   const ext = extension(path), bytes = new Uint8Array(buffer);
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));

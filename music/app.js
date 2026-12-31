@@ -1,10 +1,11 @@
 import { lib } from './library.js';
 import { player, log, report } from './player.js';
 import { ALL, ONE, OFF, moveItem } from './queue.js';
-import { addAll, addSamples } from './importer.js';
+import { addAll, addSamples, addFetched } from './importer.js';
+import * as pi from './server.js';
 import { LANGUAGES, sorting, unsorted, updatePlaylists, sortSongs, choose, tryAgain, pauseWhile } from './lang.js';
 
-export const VERSION = '1.3';
+export const VERSION = '1.4';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const count = n => `${n} song${n === 1 ? '' : 's'}`;
@@ -43,7 +44,7 @@ const P = {
   dots: 'M5 10a2 2 0 100 4 2 2 0 000-4zM12 10a2 2 0 100 4 2 2 0 000-4zM19 10a2 2 0 100 4 2 2 0 000-4z',
   note: 'M9 18V5l11-2v13M9 18a3 3 0 11-6 0 3 3 0 016 0zM20 16a3 3 0 11-6 0 3 3 0 016 0z', lists: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
   gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', plus: 'M12 5v14M5 12h14', pen: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4', bin: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5',
-  ok: 'M4 12l6 6L20 6', after: 'M4 6h16M4 12h10M4 18h10M18 11v8M14 15h8', back: 'M15 5l-7 7 7 7', world: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18', train: 'M3 10v4M6 7v10M18 7v10M21 10v4M6 12h12'
+  ok: 'M4 12l6 6L20 6', fetch: 'M7 18a5 5 0 01-.500-9.970A6 6 0 0118 9.500 4.300 4.300 0 0117.500 18M12 11v9M9 17l3 3 3-3', after: 'M4 6h16M4 12h10M4 18h10M18 11v8M14 15h8', back: 'M15 5l-7 7 7 7', world: 'M12 3a9 9 0 100 18 9 9 0 000-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18', train: 'M3 10v4M6 7v10M18 7v10M21 10v4M6 12h12'
 };
 
 /* ---------- pieces ---------- */
@@ -72,7 +73,7 @@ function drawSongs() {
   const list = found();
   $('install').innerHTML = isPhone && !home ? `<div class="card tip"><h2>Install it first</h2><p>Tap Share, then Add to Home Screen, and open it from there. Songs you add here in Safari won't show up in the installed app.</p></div>` : '';
   $('songs').innerHTML = progress() + (lib.data.songs.length
-    ? (list.length ? actions('all', 'mix') + list.map(s => songRow(s)).join('') : '<p class="empty">No songs match that. Try the artist name.</p>')
+    ? (list.length ? actions('all', 'mix') + list.map(s => songRow(s)).join('') : `<p class="empty">No songs on this phone match that.</p><button class="wide" data-a="fetch">Fetch it from your server</button>`)
     : busy ? '' : `<p class="empty">No songs yet. Add MP3 or M4A files from this phone, or a .zip with songs in it.</p><button class="wide" data-a="add">Add songs</button><button class="wide alt" data-a="samples">Try 3 sample songs</button>`);
 }
 const progress = () => busy ? `<div class="card" role="status"><h2>${esc(busy.text)}</h2><p>Keep the app open until it's done.</p><div class="work"><i style="width:${Math.round(busy.share * 100)}%"></i></div></div>` : '';
@@ -95,6 +96,7 @@ function drawList() {
 }
 
 const languageName = s => LANGUAGES[s.language] ?? ({ none: 'None', check: 'Not sure' }[s.language] ?? (s.language ? 'Another language' : 'Not checked yet'));
+const serverCard = () => `<div class="card"><h2>Song server</h2><p>${pi.server.address ? `Connected to <span dir="ltr" style="overflow-wrap:anywhere">${esc(pi.server.address.replace('https://', ''))}</span>. Tap the cloud in Songs to fetch a song from it.` : 'Fetch songs from your own Raspberry Pi. The app sends it the title and artist, and it sends back the closest match.'}</p><button class="wide alt" data-a="serverset">${pi.server.address ? 'Change' : 'Set up'}</button></div>`;
 function languageCard() {
   const total = lib.data.songs.length, unclear = unsorted().length, left = lib.data.songs.filter(s => !s.language).length;
   if (!total) return '';
@@ -109,6 +111,7 @@ function drawMore() {
   $('more').innerHTML = (update ? `<div class="card tip"><h2>A new version is ready</h2><button class="wide" data-a="restart">Restart the app</button></div>` : '') + progress()
     + `<div class="card"><h2>Your songs</h2><p>${count(lib.data.songs.length)}, ${size(bytes)} on this phone.${space ? ` About ${size(space)} left for the app.` : ''}</p><button class="wide" data-a="add">Add songs</button><p>Pick MP3, M4A or FLAC files, or a .zip with songs in it. Songs are copied into the app, so keep the originals. Deleting the app deletes its copies.</p>`
     + (gone ? `<p>Songs and automatic playlists you deleted don't come back by themselves.</p><button class="wide alt" data-a="allow">Allow them again</button>` : '') + '</div>'
+    + serverCard()
     + languageCard()
     + `<div class="card"><h2>Theme</h2><div class="themes">${Object.entries(THEMES).map(([id, [name]]) => { const c = colors(id); return `<button data-a="theme" data-v="${id}" aria-pressed="${id === theme}"><i style="background:${c.page}"><u style="height:26px;background:${c.header}"></u><u style="margin:10px 10px 0;height:8px;border-radius:4px;background:${c.text}"></u><u style="margin:7px 34px 0 10px;height:8px;border-radius:4px;background:${c.soft}"></u><u style="margin:9px 8px 0;height:18px;border-radius:7px;background:${c.player}"></u></i>${esc(name)}</button>`; }).join('')}</div></div>`
     + (lib.data.songs.some(s => s.sample) ? `<div class="card"><h2>Sample songs</h2><p>Music by Kevin MacLeod (incompetech.com), licensed under Creative Commons By Attribution 4.0.</p><button class="wide alt" data-a="nosamples">Remove sample songs</button></div>`
@@ -229,6 +232,14 @@ function openSheet(kind) {
   } else if (kind === 'newlist') {
     title = 'New playlist';
     html = '<form class="form" id="nf"><input id="nn" dir="auto" maxlength="60" placeholder="Playlist name" aria-label="Playlist name" autocomplete="off"><button class="wide">Create playlist</button></form>';
+  } else if (kind === 'serverset') {
+    title = 'Song server';
+    html = `<form class="form" id="sf"><label for="sa">Address</label><input id="sa" dir="ltr" inputmode="url" placeholder="https://name.tailnet.ts.net" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false" value="${esc(pi.server.address)}"><label for="sk">Key</label><input id="sk" dir="ltr" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false" value="${esc(pi.server.key)}"><p id="snote" role="status">The Pi shows both when you set it up.</p><button class="wide" id="sgo">Save and test</button></form>${pi.server.address ? '<button class="wide alt" data-a="serveroff">Disconnect</button>' : ''}`;
+  } else if (kind === 'fetch') {
+    title = 'Fetch song';
+    html = `<form class="form" id="ff"><label for="ft">Song name</label><input id="ft" dir="auto" maxlength="200" autocomplete="off" enterkeyhint="search" value="${esc(wanted.title)}"><label for="fa">Artist (optional)</label><input id="fa" dir="auto" maxlength="200" autocomplete="off" enterkeyhint="search" value="${esc(wanted.artist)}"><button class="wide" id="fgo"${wanted.busy ? ' disabled' : ''}>${wanted.busy ? 'Searching' : 'Fetch song'}</button></form>`
+      + (wanted.note ? `<p role="status" style="padding-top:10px">${esc(wanted.note)}</p>` : '')
+      + wanted.matches.map((m, n) => `<button class="opt" data-a="getmatch" data-n="${n}"><span class="t"><b dir="auto">${esc(m.title)}</b><span dir="auto">${esc(m.artist)}${m.duration ? `, ${mmss(m.duration)}` : ''}</span></span><span class="tick">${line(onPhone(m) ? P.ok : P.fetch)}</span></button>`).join('');
   } else if (kind === 'language') {
     title = 'Language';
     html = `<p dir="auto">${esc(s.title)}, ${esc(s.artist)}</p>` + [...Object.entries(LANGUAGES), ['none', 'None of these']].map(([code, name]) => `<button class="opt${s.language === code ? ' on' : ''}" data-a="setlanguage" data-v="${code}">${name}</button>`).join('');
@@ -265,6 +276,39 @@ async function awake() {
   } catch {}
 }
 document.addEventListener('visibilitychange', () => { awake(); if (!document.hidden && navigator.serviceWorker) navigator.serviceWorker.getRegistration().then(r => r?.update()).catch(() => {}); });
+
+/* ---------- fetching from the person's own server ---------- */
+let wanted = { title: '', artist: '', matches: [], note: '', busy: false };
+const sameSong = (a, b) => `${a.title}|${a.artist}`.toLowerCase() === `${b.title}|${b.artist}`.toLowerCase();
+const onPhone = m => lib.data.songs.find(s => sameSong(s, m));
+async function lookFor(title, artist) {
+  const mine = wanted = { title, artist, matches: [], note: '', busy: true };
+  openSheet('fetch');
+  try {
+    mine.matches = await pi.find(title, artist);
+    if (!mine.matches.length) mine.note = 'Your server has nothing close to that. Check the spelling, or leave the artist empty.';
+  } catch (e) { mine.note = e.message; }
+  mine.busy = false;
+  if (wanted !== mine || sheet !== 'fetch') return;
+  if (pi.clear(mine.matches)) return getMatch(mine.matches[0]);
+  if (mine.matches.length) mine.note = 'Which one is it?';
+  openSheet('fetch');
+}
+async function getMatch(m) {
+  const have = onPhone(m);
+  if (have) { wanted.matches = []; closeSheet(); return say(`${have.title} is already on this phone`); }
+  closeSheet();
+  const got = await bring(async tell => {
+    tell(`Fetching ${m.title}`, 0);
+    return addFetched(m, await pi.download(m, share => tell(`Fetching ${m.title}`, share)));
+  });
+  if (!got) return;
+  wanted = { title: '', artist: '', matches: [], note: '', busy: false };
+  search = $('find').value = '';
+  const s = lib.song(got.id);
+  log(`Fetched ${s.title}`);
+  say(got.isNew ? `Added ${s.title} by ${s.artist}` : `${s.title} is already on this phone`);
+}
 
 /* ---------- languages ---------- */
 let fromUnsorted = false;
@@ -381,6 +425,15 @@ const A = {
     closeSheet(); tick();
     say(d.m === 'off' ? 'Sleep timer off' : d.m === 'end' ? 'Stops after this song' : `Stops in ${d.m} minutes`);
   },
+  fetch() {
+    if (busy) return say('Still adding songs');
+    if (!pi.server.address) return openSheet('serverset');
+    if (search.trim()) wanted = { title: search.trim(), artist: '', matches: [], note: '', busy: false };
+    openSheet('fetch');
+  },
+  getmatch: d => getMatch(wanted.matches[+d.n]),
+  serverset: () => openSheet('serverset'),
+  serveroff() { pi.remember('', ''); closeSheet(); draw(); say('Disconnected'); },
   add: () => busy ? say('Still adding songs') : $('files').click(),
   async samples() { await bring(tell => addSamples(tell).then(() => true)) && say('Added 3 sample songs'); },
   async nosamples() { await player.delete(lib.data.songs.filter(s => s.sample).map(s => s.id)); draw(); say('Removed the sample songs'); },
@@ -405,7 +458,23 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('submit', async e => {
   e.preventDefault();
-  if (e.target.id === 'df') {
+  if (e.target.id === 'ff') {
+    const title = $('ft').value.trim();
+    if (!title) return $('ft').focus();
+    if (wanted.busy) return;
+    document.activeElement?.blur?.();
+    lookFor(title, $('fa').value.trim());
+  } else if (e.target.id === 'sf') {
+    if (!$('sa').value.trim()) return $('sa').focus();
+    if (!$('sk').value.trim()) return $('sk').focus();
+    pi.remember($('sa').value, $('sk').value);
+    $('sgo').disabled = true; $('snote').textContent = 'Testing the connection';
+    let note, fine = false;
+    try { const n = await pi.hello(); fine = true; note = `Connected. Your server has ${count(n)}.`; } catch (x) { note = x.message; }
+    if (view === 'more') drawMore();
+    if (sheet !== 'serverset') return;
+    if (fine) { closeSheet(); say(note); } else { $('sgo').disabled = false; $('snote').textContent = note; }
+  } else if (e.target.id === 'df') {
     const title = $('dt').value.trim(), s = lib.song(target);
     if (!title) return $('dt').focus();
     Object.assign(s, { title, artist: $('da').value.trim() || 'Unknown artist', edited: true });
@@ -613,6 +682,7 @@ app.addEventListener('touchcancel', () => stopTouch(false));
 document.addEventListener('contextmenu', e => { if (e.target.closest('.sw, .now')) e.preventDefault(); });
 
 /* ---------- start ---------- */
+$('fetchtop').innerHTML = line(P.fetch, 24);
 $('addtop').innerHTML = $('newtop').innerHTML = line(P.plus, 22);
 $('mininext').innerHTML = solid(P.next);
 paint();

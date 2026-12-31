@@ -1,0 +1,54 @@
+// Asks the person's own song server (a Raspberry Pi, reached through Tailscale) for a song.
+//   GET /hello                    -> { app: "song-server", songs }
+//   GET /find?title=..&artist=..  -> { matches: [{ id, score, title, artist, album, duration, ext, size }] }, best first
+//   GET /song/<id>                -> the file
+// Every request carries the key:  Authorization: Bearer <key>
+const read = k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
+export const server = { address: read('mp.server'), key: read('mp.serverkey') };
+
+export function remember(address, key) {
+  address = address.trim().replace(/\/+$/, '');
+  if (address && !/^https?:\/\//i.test(address)) address = `https://${address}`;
+  Object.assign(server, { address, key: key.trim() });
+  try { localStorage.setItem('mp.server', server.address); localStorage.setItem('mp.serverkey', server.key); } catch {}
+}
+
+async function ask(path, wait) {
+  let reply;
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), wait);
+  try {
+    reply = await fetch(server.address + path, { headers: { Authorization: `Bearer ${server.key}` }, cache: 'no-store', signal: stop.signal });
+  } catch {
+    throw new Error("Can't reach your server. Check that the Pi is on and Tailscale is connected on this phone.");
+  } finally { clearTimeout(timer); }
+  if (reply.status === 401) throw new Error('The server says the key is wrong.');
+  if (reply.status === 404) throw new Error('The server no longer has that song.');
+  if (!reply.ok) throw new Error(`The server answered with error ${reply.status}.`);
+  return reply;
+}
+export async function hello() {
+  const r = await (await ask('/hello', 10000)).json().catch(() => null);
+  if (r?.app !== 'song-server') throw new Error("Something answered, but it isn't the song server.");
+  return r.songs;
+}
+export async function find(title, artist) {
+  return (await (await ask(`/find?${new URLSearchParams({ title, artist })}`, 30000)).json()).matches;
+}
+export async function download(match, tell) {
+  const reply = await ask(`/song/${encodeURIComponent(match.id)}`, 30000), parts = [], reader = reply.body.getReader();
+  let have = 0;
+  for (;;) {
+    // A connection that goes quiet must not leave the app waiting forever
+    let timer;
+    const quiet = new Promise((_, no) => { timer = setTimeout(() => no(new Error('The connection to your server stopped.')), 30000); });
+    const { done, value } = await Promise.race([reader.read(), quiet]).catch(e => { reader.cancel().catch(() => {}); throw new Error(e.message.startsWith('The conn') ? e.message : 'The connection to your server broke.'); }).finally(() => clearTimeout(timer));
+    if (done) break;
+    parts.push(value);
+    have += value.length;
+    tell(match.size ? Math.min(1, have / match.size) : 0);
+  }
+  if (match.size && have !== match.size) throw new Error("The song didn't arrive whole. Try again.");
+  return new Blob(parts).arrayBuffer();
+}
+// Clearly the song that was asked for, so there is no need to choose
+export const clear = matches => matches.length > 0 && matches[0].score >= 0.85 && matches[0].score - (matches[1]?.score ?? 0) >= 0.05;
