@@ -2,6 +2,7 @@
 //   GET /hello                    -> { app: "song-server", songs }
 //   GET /find?title=..&artist=..  -> { matches: [{ id, score, title, artist, album, duration, ext, size }] }, best first
 //   GET /song/<id>                -> the file
+//   GET /picture/<id>             -> its cover, or 404 when it has none
 // The answers also carry youtube: 'ok', or 'login' when YouTube wants the server to sign in again.
 // Every request carries the key:  Authorization: Bearer <key>
 const read = k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
@@ -41,6 +42,7 @@ export async function hello() {
 export async function find(title, artist) {
   return heard(await (await ask(`/find?${new URLSearchParams({ title, artist })}`, 30000)).json()).matches;
 }
+export const picture = async match => (await ask(`/picture/${encodeURIComponent(match.id)}`, 12000)).blob();
 export async function download(match, tell) {
   try { return await receive(match, tell); } catch (e) {
     // A download that broke off halfway can't say why, so ask

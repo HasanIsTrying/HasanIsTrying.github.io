@@ -5,7 +5,7 @@ import { addAll, addSamples, addFetched } from './importer.js';
 import * as pi from './server.js';
 import { LANGUAGES, sorting, unsorted, updatePlaylists, sortSongs, choose, tryAgain, pauseWhile } from './lang.js';
 
-export const VERSION = '1.5';
+export const VERSION = '1.6';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const count = n => `${n} song${n === 1 ? '' : 's'}`;
@@ -248,7 +248,7 @@ function openSheet(kind) {
     title = 'Fetch song';
     html = `<form class="form" id="ff"><label for="ft">Song name</label><input id="ft" dir="auto" maxlength="200" autocomplete="off" enterkeyhint="search" value="${esc(wanted.title)}"><label for="fa">Artist (optional)</label><input id="fa" dir="auto" maxlength="200" autocomplete="off" enterkeyhint="search" value="${esc(wanted.artist)}"><button class="wide" id="fgo"${wanted.busy ? ' disabled' : ''}>${wanted.busy ? 'Searching' : 'Fetch song'}</button></form>`
       + (wanted.note ? `<p role="status" style="padding-top:10px">${esc(wanted.note)}</p>` : '')
-      + wanted.matches.map((m, n) => `<button class="opt" data-a="getmatch" data-n="${n}"><span class="t"><b dir="auto">${esc(m.title)}</b><span dir="auto">${esc(m.artist)}${m.duration ? `, ${mmss(m.duration)}` : ''}</span></span><span class="tick">${line(onPhone(m) ? P.ok : P.fetch)}</span></button>`).join('');
+      + wanted.matches.map((m, n) => `<button class="opt" data-a="getmatch" data-n="${n}"><span class="art">${matchArt(m)}</span><span class="t"><b dir="auto">${esc(m.title)}</b><span dir="auto">${esc(m.artist)}${m.duration ? `, ${mmss(m.duration)}` : ''}</span></span><span class="tick">${line(onPhone(m) ? P.ok : P.fetch)}</span></button>`).join('');
   } else if (kind === 'language') {
     title = 'Language';
     html = `<p dir="auto">${esc(s.title)}, ${esc(s.artist)}</p>` + [...Object.entries(LANGUAGES), ['none', 'None of these']].map(([code, name]) => `<button class="opt${s.language === code ? ' on' : ''}" data-a="setlanguage" data-v="${code}">${name}</button>`).join('');
@@ -290,7 +290,19 @@ document.addEventListener('visibilitychange', () => { awake(); if (!document.hid
 let wanted = { title: '', artist: '', matches: [], note: '', busy: false };
 const sameSong = (a, b) => `${a.title}|${a.artist}`.toLowerCase() === `${b.title}|${b.artist}`.toLowerCase();
 const onPhone = m => lib.data.songs.find(s => sameSong(s, m));
+const matchArt = m => m.picture ? `<img src="${m.picture}" alt="">` : line(P.note, 22);
+// The pictures come after the names, each as soon as the server has it. Without one the note stays
+function loadPictures(mine) {
+  mine.matches.forEach(async (m, n) => {
+    const blob = await pi.picture(m).catch(() => null);
+    if (!blob || wanted !== mine) return;
+    m.picture = URL.createObjectURL(blob);
+    const box = sheet === 'fetch' && $('sheet').querySelector(`[data-a="getmatch"][data-n="${n}"] .art`);
+    if (box) box.innerHTML = matchArt(m);
+  });
+}
 async function lookFor(title, artist) {
+  for (const m of wanted.matches) if (m.picture) URL.revokeObjectURL(m.picture);
   const mine = wanted = { title, artist, matches: [], note: '', busy: true };
   openSheet('fetch');
   try {
@@ -302,6 +314,7 @@ async function lookFor(title, artist) {
   if (pi.clear(mine.matches)) return getMatch(mine.matches[0]);
   if (mine.matches.length) mine.note = 'Which one is it?';
   openSheet('fetch');
+  loadPictures(mine);
 }
 async function getMatch(m) {
   const have = onPhone(m);
