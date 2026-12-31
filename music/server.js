@@ -2,14 +2,17 @@
 //   GET /hello                    -> { app: "song-server", songs }
 //   GET /find?title=..&artist=..  -> { matches: [{ id, score, title, artist, album, duration, ext, size }] }, best first
 //   GET /song/<id>                -> the file
+// The answers also carry youtube: 'ok', or 'login' when YouTube wants the server to sign in again.
 // Every request carries the key:  Authorization: Bearer <key>
 const read = k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
-export const server = { address: read('mp.server'), key: read('mp.serverkey') };
+export const server = { address: read('mp.server'), key: read('mp.serverkey'), login: false };
+const LOGIN = 'YouTube wants your server to sign in again.';
+const heard = answer => { if (answer?.youtube) server.login = answer.youtube === 'login'; return answer; };
 
 export function remember(address, key) {
   address = address.trim().replace(/\/+$/, '');
   if (address && !/^https?:\/\//i.test(address)) address = `https://${address}`;
-  Object.assign(server, { address, key: key.trim() });
+  Object.assign(server, { address, key: key.trim(), login: false });
   try { localStorage.setItem('mp.server', server.address); localStorage.setItem('mp.serverkey', server.key); } catch {}
 }
 
@@ -23,18 +26,29 @@ async function ask(path, wait) {
   } finally { clearTimeout(timer); }
   if (reply.status === 401) throw new Error('The server says the key is wrong.');
   if (reply.status === 404) throw new Error('The server no longer has that song.');
-  if (!reply.ok) throw new Error(`The server answered with error ${reply.status}.`);
+  if (!reply.ok) {
+    const why = heard(await reply.json().catch(() => null));
+    throw new Error(why?.youtube === 'login' ? LOGIN : why?.error ? `${why.error}.` : `The server answered with error ${reply.status}.`);
+  }
   return reply;
 }
 export async function hello() {
   const r = await (await ask('/hello', 10000)).json().catch(() => null);
   if (r?.app !== 'song-server') throw new Error("Something answered, but it isn't the song server.");
+  heard(r);
   return r.songs;
 }
 export async function find(title, artist) {
-  return (await (await ask(`/find?${new URLSearchParams({ title, artist })}`, 30000)).json()).matches;
+  return heard(await (await ask(`/find?${new URLSearchParams({ title, artist })}`, 30000)).json()).matches;
 }
 export async function download(match, tell) {
+  try { return await receive(match, tell); } catch (e) {
+    // A download that broke off halfway can't say why, so ask
+    if (match.id.startsWith('yt-') && e.message !== LOGIN) { await hello().catch(() => {}); if (server.login) throw new Error(LOGIN); }
+    throw e;
+  }
+}
+async function receive(match, tell) {
   const reply = await ask(`/song/${encodeURIComponent(match.id)}`, 30000), parts = [], reader = reply.body.getReader();
   let have = 0;
   for (;;) {

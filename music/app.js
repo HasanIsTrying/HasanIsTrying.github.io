@@ -5,7 +5,7 @@ import { addAll, addSamples, addFetched } from './importer.js';
 import * as pi from './server.js';
 import { LANGUAGES, sorting, unsorted, updatePlaylists, sortSongs, choose, tryAgain, pauseWhile } from './lang.js';
 
-export const VERSION = '1.4';
+export const VERSION = '1.5';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const count = n => `${n} song${n === 1 ? '' : 's'}`;
@@ -71,7 +71,7 @@ function say(text) {
 /* ---------- screens ---------- */
 function drawSongs() {
   const list = found();
-  $('install').innerHTML = isPhone && !home ? `<div class="card tip"><h2>Install it first</h2><p>Tap Share, then Add to Home Screen, and open it from there. Songs you add here in Safari won't show up in the installed app.</p></div>` : '';
+  $('install').innerHTML = (isPhone && !home ? `<div class="card tip"><h2>Install it first</h2><p>Tap Share, then Add to Home Screen, and open it from there. Songs you add here in Safari won't show up in the installed app.</p></div>` : '') + loginCard();
   $('songs').innerHTML = progress() + (lib.data.songs.length
     ? (list.length ? actions('all', 'mix') + list.map(s => songRow(s)).join('') : `<p class="empty">No songs on this phone match that.</p><button class="wide" data-a="fetch">Fetch it from your server</button>`)
     : busy ? '' : `<p class="empty">No songs yet. Add MP3 or M4A files from this phone, or a .zip with songs in it.</p><button class="wide" data-a="add">Add songs</button><button class="wide alt" data-a="samples">Try 3 sample songs</button>`);
@@ -97,6 +97,15 @@ function drawList() {
 
 const languageName = s => LANGUAGES[s.language] ?? ({ none: 'None', check: 'Not sure' }[s.language] ?? (s.language ? 'Another language' : 'Not checked yet'));
 const serverCard = () => `<div class="card"><h2>Song server</h2><p>${pi.server.address ? `Connected to <span dir="ltr" style="overflow-wrap:anywhere">${esc(pi.server.address.replace('https://', ''))}</span>. Tap the cloud in Songs to fetch a song from it.` : 'Fetch songs from your own Raspberry Pi. The app sends it the title and artist, and it sends back the closest match.'}</p><button class="wide alt" data-a="serverset">${pi.server.address ? 'Change' : 'Set up'}</button></div>`;
+// The server's YouTube login ran out. It goes away once the server has a new one
+const serverName = () => { try { return new URL(pi.server.address).hostname; } catch { return 'your-pi'; } };
+const loginCard = () => pi.server.address && pi.server.login ? `<div class="card tip" role="alert"><h2>YouTube login ran out</h2><p>Your server can't download new songs until you send it a new cookies file. From your PC, with your own user name on the Pi:</p><p dir="ltr" style="overflow-wrap:anywhere;user-select:text;-webkit-user-select:text;font-family:monospace">scp cookies.txt USER@${esc(serverName())}:.song-server-cookies.txt</p><button class="wide" data-a="checklogin">I sent it, check again</button></div>` : '';
+async function checkLogin() {
+  if (!pi.server.address) return;
+  const was = pi.server.login;
+  try { await pi.hello(); } catch { return; }
+  if (was !== pi.server.login && !sheet && !dragging && !editing && !paging) draw();
+}
 function languageCard() {
   const total = lib.data.songs.length, unclear = unsorted().length, left = lib.data.songs.filter(s => !s.language).length;
   if (!total) return '';
@@ -111,7 +120,7 @@ function drawMore() {
   $('more').innerHTML = (update ? `<div class="card tip"><h2>A new version is ready</h2><button class="wide" data-a="restart">Restart the app</button></div>` : '') + progress()
     + `<div class="card"><h2>Your songs</h2><p>${count(lib.data.songs.length)}, ${size(bytes)} on this phone.${space ? ` About ${size(space)} left for the app.` : ''}</p><button class="wide" data-a="add">Add songs</button><p>Pick MP3, M4A or FLAC files, or a .zip with songs in it. Songs are copied into the app, so keep the originals. Deleting the app deletes its copies.</p>`
     + (gone ? `<p>Songs and automatic playlists you deleted don't come back by themselves.</p><button class="wide alt" data-a="allow">Allow them again</button>` : '') + '</div>'
-    + serverCard()
+    + loginCard() + serverCard()
     + languageCard()
     + `<div class="card"><h2>Theme</h2><div class="themes">${Object.entries(THEMES).map(([id, [name]]) => { const c = colors(id); return `<button data-a="theme" data-v="${id}" aria-pressed="${id === theme}"><i style="background:${c.page}"><u style="height:26px;background:${c.header}"></u><u style="margin:10px 10px 0;height:8px;border-radius:4px;background:${c.text}"></u><u style="margin:7px 34px 0 10px;height:8px;border-radius:4px;background:${c.soft}"></u><u style="margin:9px 8px 0;height:18px;border-radius:7px;background:${c.player}"></u></i>${esc(name)}</button>`; }).join('')}</div></div>`
     + (lib.data.songs.some(s => s.sample) ? `<div class="card"><h2>Sample songs</h2><p>Music by Kevin MacLeod (incompetech.com), licensed under Creative Commons By Attribution 4.0.</p><button class="wide alt" data-a="nosamples">Remove sample songs</button></div>`
@@ -275,7 +284,7 @@ async function awake() {
     if (!need && lock) await lock.release();
   } catch {}
 }
-document.addEventListener('visibilitychange', () => { awake(); if (!document.hidden && navigator.serviceWorker) navigator.serviceWorker.getRegistration().then(r => r?.update()).catch(() => {}); });
+document.addEventListener('visibilitychange', () => { awake(); if (!document.hidden) checkLogin(); if (!document.hidden && navigator.serviceWorker) navigator.serviceWorker.getRegistration().then(r => r?.update()).catch(() => {}); });
 
 /* ---------- fetching from the person's own server ---------- */
 let wanted = { title: '', artist: '', matches: [], note: '', busy: false };
@@ -433,6 +442,10 @@ const A = {
   },
   getmatch: d => getMatch(wanted.matches[+d.n]),
   serverset: () => openSheet('serverset'),
+  async checklogin() {
+    try { await pi.hello(); } catch (e) { return say(e.message); }
+    draw(); say(pi.server.login ? "Your server doesn't have a new file yet" : 'Your server has the new file');
+  },
   serveroff() { pi.remember('', ''); closeSheet(); draw(); say('Disconnected'); },
   add: () => busy ? say('Still adding songs') : $('files').click(),
   async samples() { await bring(tell => addSamples(tell).then(() => true)) && say('Added 3 sample songs'); },
@@ -690,6 +703,7 @@ try { await lib.load(); player.start(); } catch (e) { log(`Library didn't open: 
 draw();
 measure();
 carryOn();
+checkLogin();
 
 // Works offline, and picks up new versions by itself
 if ('serviceWorker' in navigator) {
