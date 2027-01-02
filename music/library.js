@@ -32,11 +32,14 @@ export const ORDERS = {
   newest: ['Newest first', (a, b, at) => at.get(b) - at.get(a)],
   oldest: ['Oldest first', (a, b, at) => at.get(a) - at.get(b)],
   plays: ['Most played', (a, b) => (b.plays ?? 0) - (a.plays ?? 0) || byTitle(a, b)],
-  recent: ['Recently played', (a, b) => (b.played ?? 0) - (a.played ?? 0) || byTitle(a, b)]
+  recent: ['Recently played', (a, b) => (b.played ?? 0) - (a.played ?? 0) || byTitle(a, b)],
+  skips: ['Most skipped', (a, b) => (b.skips ?? 0) - (a.skips ?? 0) || byTitle(a, b)]
 };
 
 export const lib = {
-  data: { songs: [], playlists: [], deleted: [], deletedPlaylists: [] },
+  // "tries" are songs to try out: they play from the server and have no file here. "tried" are the
+  // names of all that were ever suggested, so none comes twice. "suggested" is when that last happened
+  data: { songs: [], playlists: [], deleted: [], deletedPlaylists: [], tries: [], tried: [], suggested: 0 },
   byId: new Map(),
   thumbs: new Map(),     // id -> address of the small cover
 
@@ -48,7 +51,7 @@ export const lib = {
     const pictures = await run(['thumbs'], 'readonly', s => s.getAll());
     keys.forEach((k, i) => this.thumbs.set(k, URL.createObjectURL(pictures[i])));
   },
-  index() { this.byId = new Map(this.data.songs.map(s => [s.id, s])); },
+  index() { this.byId = new Map([...this.data.tries, ...this.data.songs].map(s => [s.id, s])); },
   save() {
     this.index();
     return run(['kv'], 'readwrite', s => s.put(JSON.parse(JSON.stringify(this.data)), 'library'));
@@ -60,13 +63,18 @@ export const lib = {
     const at = new Map(this.data.songs.map((s, n) => [s, n]));
     return [...this.data.songs].sort((a, b) => ORDERS[order][1](a, b, at));
   },
-  // Counts one listen
-  heard(id) {
+  // Counts one listen ("plays"), one that lasted to the end ("finished"), or an early skip ("skips")
+  tally(id, what) {
     const s = this.song(id);
     if (!s) return;
-    s.plays = (s.plays ?? 0) + 1;
-    s.played = Date.now();
+    s[what] = (s[what] ?? 0) + 1;
+    if (what === 'plays') s.played = Date.now();
     return this.save();
+  },
+  // 0 to 1. One skip moves a song back a little, three or more to the end. Listening makes up for it
+  dislike(id) {
+    const { skips = 0, plays = 0, finished = 0 } = this.song(id) ?? {};
+    return (skips / (skips + plays + finished + 2)) ** 2;
   },
   file(id) { return run(['files'], 'readonly', s => s.get(id)); },
   cover(id) { return run(['covers'], 'readonly', s => s.get(id)); },
@@ -74,7 +82,7 @@ export const lib = {
   // Adds a song, or updates one that is already here. "file" may be left out for an update.
   // The file and the list are saved together, so a full phone can't leave half a song.
   async put(song, file, cover, thumb) {
-    const old = this.song(song.id), next = { ...this.data };
+    const old = this.data.songs.find(s => s.id === song.id), next = { ...this.data };
     let fresh = { ...song };
     if (old) {
       fresh = { ...old, ...song };
@@ -82,6 +90,7 @@ export const lib = {
       next.songs = this.data.songs.map(s => s.id === song.id ? fresh : s);
     } else next.songs = [...this.data.songs, fresh];
     next.deleted = this.data.deleted.filter(x => x !== song.id);
+    next.tries = this.data.tries.filter(s => s.id !== song.id);
     await run(['files', 'covers', 'thumbs', 'kv'], 'readwrite', (files, covers, thumbs, kv) => {
       if (file) files.put(file, song.id);
       if (cover) covers.put(cover, song.id);
@@ -90,17 +99,28 @@ export const lib = {
     });
     this.data.songs = next.songs;
     this.data.deleted = next.deleted;
+    this.data.tries = next.tries;
     this.index();
-    if (thumb) {
-      if (this.thumbs.has(song.id)) URL.revokeObjectURL(this.thumbs.get(song.id));
-      this.thumbs.set(song.id, URL.createObjectURL(thumb));
-    }
+    this.showThumb(song.id, thumb);
+  },
+  showThumb(id, thumb) {
+    if (!thumb) return;
+    if (this.thumbs.has(id)) URL.revokeObjectURL(this.thumbs.get(id));
+    this.thumbs.set(id, URL.createObjectURL(thumb));
+  },
+  // A picture for a song that is being tried out
+  async paint(id, cover, thumb) {
+    if (!cover || !thumb || !this.song(id)) return;
+    await run(['covers', 'thumbs'], 'readwrite', (covers, thumbs) => { covers.put(cover, id); thumbs.put(thumb, id); });
+    if (this.song(id)) this.showThumb(id, thumb);
+    else await run(['covers', 'thumbs'], 'readwrite', (...stores) => { for (const s of stores) s.delete(id); });
   },
 
   async remove(ids) {
     const gone = new Set(ids);
     this.data.deleted.push(...this.data.songs.filter(s => gone.has(s.id) && s.revision).map(s => s.id));
     this.data.songs = this.data.songs.filter(s => !gone.has(s.id));
+    this.data.tries = this.data.tries.filter(s => !gone.has(s.id));
     for (const p of this.data.playlists) p.songs = p.songs.filter(x => !gone.has(x));
     await this.save();
     await run(['files', 'covers', 'thumbs'], 'readwrite', (...stores) => { for (const s of stores) for (const id of gone) s.delete(id); });
@@ -139,5 +159,5 @@ export const lib = {
       return this.receive([{ key, name: title, songs: [...new Set([...(old?.received ?? []), ...songs])] }]).then(() => this.data.playlists.find(p => p.key === key));
     }
   },
-  forgetDeleted() { this.data.deleted = []; this.data.deletedPlaylists = []; return this.save(); }
+  forgetDeleted() { this.data.deleted = []; this.data.deletedPlaylists = []; this.data.tried = []; return this.save(); }
 };

@@ -57,7 +57,7 @@ export function ofLyrics(text) {
 
 /* ---------- comparing names ---------- */
 const FEATURE = /\s*[([]?\b(?:feat|ft|featuring)\b\.?\s+[^)\]-]*[)\]]?/gi;
-const plain = s => (s ?? '').replace(FEATURE, ' ').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+export const plain = s => (s ?? '').replace(FEATURE, ' ').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/&/g, ' and ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 function alike(a, b) {
   a = plain(a); b = plain(b);
   if (!a || !b) return 0;

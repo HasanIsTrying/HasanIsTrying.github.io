@@ -1,19 +1,11 @@
 // What plays now and next. Songs the person queued come first, then the rest of the playlist.
-// Same rules as PlayQueue.swift in the iPhone app.
 export const OFF = 0, ALL = 1, ONE = 2;
 const item = song => ({ id: crypto.randomUUID(), song });
-const mix = list => {
-  const a = [...list];
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
-  }
-  return a;
-};
 export const moveItem = (list, from, to) => { list.splice(to, 0, list.splice(from, 1)[0]); };
 
 export class PlayQueue {
   static artist = () => '';   // tells shuffle which artist a song is by
+  static dislike = () => 0;   // 0 to 1: how often the person skips a song
 
   constructor(saved) {
     Object.assign(this, {
@@ -52,6 +44,29 @@ export class PlayQueue {
     this.#heard(next);
     this.#refill();
     return true;
+  }
+
+  // Plays a song further down the queue. Songs queued by hand before it stay queued;
+  // in the rest of the playlist it carries on from there.
+  jump(which, id) {
+    const at = this[which].findIndex(x => x.id === id);
+    if (at < 0) return false;
+    const { song } = this[which][at];
+    if (which === 'user') this.user.splice(at, 1);
+    else { this.context.splice(0, at + 1); this.anchor = song; }
+    if (this.current) this.history.push(this.current);
+    if (this.history.length > 200) this.history.shift();
+    this.current = song;
+    this.#heard(song);
+    this.#refill();
+    return true;
+  }
+
+  // The list that is playing was changed: after this song comes the whole new one
+  renew(list) {
+    this.base = [this.current, ...list.filter(x => x !== this.current)].filter(Boolean);
+    this.anchor = this.current;
+    this.#rebuild();
   }
 
   back() {
@@ -106,16 +121,14 @@ export class PlayQueue {
   }
 
   // Random order in three waves: songs not heard lately, then those heard a while ago, then the latest.
+  // The more a song gets skipped, the further back it goes: up to three waves.
   // The same artist doesn't come twice in a row when another choice is left.
   #mixed(list, previous) {
     const members = new Set(list), known = this.recent.filter(x => members.has(x));
     const cut = known.length - Math.floor((known.length + 1) / 2);
     const older = new Set(known.slice(0, cut)), latest = new Set(known.slice(cut));
-    const left = [
-      ...mix(list.filter(x => !older.has(x) && !latest.has(x))),
-      ...mix(list.filter(x => older.has(x))),
-      ...mix(list.filter(x => latest.has(x)))
-    ];
+    const left = list.map(x => [(latest.has(x) ? 2 : older.has(x) ? 1 : 0) + Math.random() + 3 * PlayQueue.dislike(x), x])
+      .sort((a, b) => a[0] - b[0]).map(x => x[1]);
     let last = previous ? PlayQueue.artist(previous) : '';
     for (let i = 0; i < left.length; i++) {
       if (last && PlayQueue.artist(left[i]) === last) {

@@ -33,13 +33,19 @@ export const player = {
   playing: false,
   sleep: null,                 // null, 'end', or the time it stops
   onChange() {}, onTick() {}, say() {},
+  // For songs that are played without being saved here
+  stream() { throw new Error('No server'); }, prepareStream() {}, skipStream() {},
 
   get song() { return lib.song(this.queue.current); },
   get position() { return waitingAt ?? (loaded === this.queue.current ? audio.currentTime : 0) ?? 0; },
   get duration() { return (loaded === this.queue.current && isFinite(audio.duration) && audio.duration) || this.song?.duration || 0; },
 
+  // Waiting for a song that comes from the server
+  get loading() { return switching && loaded !== this.queue.current && !!this.song?.stream; },
+
   start() {
     PlayQueue.artist = id => lib.song(id)?.artist ?? '';
+    PlayQueue.dislike = id => lib.dislike(id);
     const q = new PlayQueue(stored('mp.queue') ?? {});
     q.removeSongs([...q.base, ...q.history, q.current, ...q.user.map(x => x.song), ...q.context.map(x => x.song)].filter(x => x && !lib.song(x)));
     this.queue = q;
@@ -64,8 +70,17 @@ export const player = {
   },
   pause() { want = false; cutOff = false; turn++; audio.pause(); switching = false; changed(); },
   next() {
+    // Going on before a listen counts is a skip, unless the song had hardly begun
+    const id = this.queue.current, skipped = loaded === id && heard !== null && heard >= 1;
+    if (skipped && lib.song(id)?.stream && this.skipStream(id)) return;
+    if (skipped && this.queue.peek(false)) tally(id, 'skips');
     if (!this.queue.advance(false)) return this.say('That was the last song');
     show(this.queue.current, want);
+    changed();
+  },
+  jump(which, id) {
+    if (!this.queue.jump(which, id)) return;
+    show(this.queue.current, true);
     changed();
   },
   previous() {
@@ -97,8 +112,11 @@ export const player = {
     await lib.remove(ids);
     changed();
   },
-  detailsChanged() { lockScreen(); this.onChange(); }
+  detailsChanged() { lockScreen(); this.onChange(); },
+  // The song's file, from memory when it is there
+  bytes: id => fetchSong(id).then(url => fetch(url)).then(r => r.arrayBuffer())
 };
+const tally = (id, what) => lib.tally(id, what)?.catch(e => log(`Couldn't save a listen: ${e?.message}`));
 
 /* ---------- loading ---------- */
 let loaded = null;             // the song the audio element holds
@@ -112,12 +130,13 @@ let failed = 0;
 let allowed = false;           // iOS has let this element play once
 let cutOff = false;            // a call or another app stopped the music
 const ready = new Map(), coming = new Map();   // id -> address of the song in memory
+const missed = new Map();      // id -> when a song from the server couldn't be prepared
 
 function fetchSong(id) {
   if (ready.has(id)) return Promise.resolve(ready.get(id));
   if (!coming.has(id)) coming.set(id, (async () => {
     try {
-      const file = await lib.file(id);
+      const song = lib.song(id), file = song?.stream ? await player.stream(song) : await lib.file(id);
       if (!file) throw new Error('The file is missing');
       const url = URL.createObjectURL(new Blob([await file.arrayBuffer()], { type: file.type }));
       ready.set(id, url);
@@ -128,8 +147,19 @@ function fetchSong(id) {
 }
 function prepare() {
   const q = player.queue, keep = new Set([q.current, loaded, q.peek(false), q.peek(true)].filter(Boolean));
+  // Songs from the server take a while, so those are asked for earlier. Only while music plays, to save data
+  const streams = [...q.user, ...q.context].slice(0, 5).map(x => x.song).filter(x => lib.song(x)?.stream);
+  for (const id of streams.slice(0, 2)) keep.add(id);
   for (const [id, url] of ready) if (!keep.has(id)) { URL.revokeObjectURL(url); ready.delete(id); }
-  for (const id of keep) fetchSong(id).catch(e => log(`Couldn't prepare ${lib.song(id)?.title}: ${e.message}`));
+  const first = [];
+  for (const id of keep) {
+    const stream = lib.song(id)?.stream;
+    if (stream && (!want || Date.now() - (missed.get(id) ?? 0) < 60000)) continue;
+    const song = fetchSong(id).catch(e => { if (stream) missed.set(id, Date.now()); log(`Couldn't prepare ${lib.song(id)?.title}: ${e.message}`); });
+    if (stream) first.push(song);
+  }
+  // The ones after that are only for the server to get ready, once it is done with these
+  if (want && streams.length > 2) Promise.all(first).then(() => player.prepareStream(streams.slice(2)));
 }
 
 function show(id, play, at = 0) {
@@ -139,8 +169,12 @@ function show(id, play, at = 0) {
   switching = play;
   const url = ready.get(id);
   if (url) return swap(id, url, play);
+  const stream = lib.song(id)?.stream;
+  // A song from the server isn't loaded before it has to play
+  if (stream && !play) { audio.pause(); loaded = null; lockScreen(); return; }
   // iOS only allows sound that starts inside a tap. This keeps the permission while the file opens.
-  if (play && !allowed) { loaded = null; audio.src = SILENCE; audio.play().catch(() => {}); }
+  // A song from the server can take long, so the last one mustn't play on, and a locked phone needs some sound.
+  if (play && (!allowed || stream)) { loaded = null; audio.src = SILENCE; audio.play().catch(() => {}); if (stream) lockScreen(); }
   fetchSong(id).then(u => { if (mine === turn) swap(id, u, want); }, e => { if (mine === turn) problem(e.message); });
 }
 function swap(id, url, play) {
@@ -175,6 +209,7 @@ function problem(why) {
 function finish(how) {
   if (switching) return;
   const q = player.queue, ended = player.sleep === 'end', title = player.song?.title;
+  if (q.current) tally(q.current, 'finished');
   const more = q.advance(true);
   if (ended || !more) {
     if (ended) player.sleep = null;
@@ -204,7 +239,7 @@ audio.addEventListener('timeupdate', () => {
     // A listen counts after 30 seconds, or half of a short song. Jumping ahead doesn't add to it
     if (last > 3 && t < 3) heard = 0;            // on repeat, each round is a new listen
     else if (heard !== null && t > last && t - last < 5) heard += t - last;
-    if (heard !== null && d > 0 && heard >= Math.min(30, d / 2)) { heard = null; lib.heard(loaded)?.catch(e => log(`Couldn't save a listen: ${e?.message}`)); }
+    if (heard !== null && d > 0 && heard >= Math.min(30, d / 2)) { heard = null; tally(loaded, 'plays'); }
     last = t; lastAt = Date.now();
     if (Math.abs(t - savedAt) > 5) savePosition();
   }

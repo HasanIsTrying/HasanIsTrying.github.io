@@ -28,7 +28,7 @@ function picture(blob, side, square) {
     img.src = url;
   });
 }
-async function covers(blob) {
+export async function covers(blob) {
   if (!blob) return [];
   try { return [await picture(blob, 800), await picture(blob, 160)]; } catch { return []; }
 }
@@ -46,21 +46,23 @@ function length(blob) {
   });
 }
 
-// One song that came from the person's own server
-export const addFetched = (match, buffer) => {
+// One song that came from the person's own server. "tried" is its entry, if it was tried out before:
+// it keeps its id, so that it plays on while it is saved
+export const addFetched = (match, buffer, tried) => {
   if (!TYPES[match.ext]) throw new Error("This phone can't play that kind of file");
-  return addFile(`${match.artist} - ${match.title}.${match.ext}`.replace(/\//g, '-'), buffer);
+  return addFile(`${match.artist} - ${match.title}.${match.ext}`.replace(/\//g, '-'), buffer, tried);
 };
-async function addFile(path, buffer) {
+async function addFile(path, buffer, tried) {
   const ext = extension(path), bytes = new Uint8Array(buffer);
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  const id = [...hash.subarray(0, 16)].map(x => x.toString(16).padStart(2, '0')).join('');
-  if (lib.song(id)) return { id, isNew: false };
+  const id = tried?.id ?? [...hash.subarray(0, 16)].map(x => x.toString(16).padStart(2, '0')).join('');
+  if (!tried && lib.song(id)) return { id, isNew: false };
   const blob = new Blob([bytes], { type: TYPES[ext] }), tags = readTags(bytes), name = fromName(path.split('/').pop());
   const [cover, thumb] = await covers(tags.picture && new Blob([tags.picture]));
   await lib.put({
     id, ext, title: tags.title || name.title, artist: tags.artist || name.artist || 'Unknown artist',
-    album: tags.album || '', duration: await length(blob), size: blob.size
+    album: tags.album || '', duration: await length(blob), size: blob.size,
+    ...(tried && { title: tried.title, artist: tried.artist, plays: tried.plays ?? 0, finished: tried.finished ?? 0, played: tried.played ?? 0 })
   }, blob, cover, thumb);
   return { id, isNew: true };
 }

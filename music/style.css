@@ -58,7 +58,16 @@ h1{font-size:36px;font-weight:800;letter-spacing:-.02em;line-height:1.1;overflow
 .themes [aria-pressed=true] i{box-shadow:0 0 0 4px var(--strong)}
 .themes u{display:block;text-decoration:none}
 .work{height:10px;border-radius:5px;background:color-mix(in srgb,var(--text) 18%,transparent);overflow:hidden;margin:14px 0 4px}
-.work i{display:block;height:100%;background:var(--strong);width:0}
+.work i{display:block;height:100%;background:var(--strong);width:0;transition:width .4s linear}
+.how{padding:10px 20px 6px;color:var(--soft);font-size:14px}
+.saving{padding:0 14px;font-size:14px;color:var(--soft)}
+.match{display:flex;align-items:center;padding-inline-start:10px}
+.match .opt{flex:1;padding-inline-start:10px}
+.match .t{flex:1}
+.choose{display:flex;gap:10px;margin:12px 0 4px;min-height:50px;align-items:center;justify-content:center;font-weight:800}
+.choose button{flex:1;min-height:50px;border-radius:25px;background:var(--surface);font-weight:800;display:flex;align-items:center;justify-content:center;gap:8px}
+.choose [data-a=keep]{background:var(--accent);color:var(--onaccent)}
+.train .choose{display:none}
 input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:44px;background:none;margin:0;--p:0%;touch-action:none}
 input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--slide) var(--p),color-mix(in srgb,var(--text) 25%,transparent) var(--p))}
 input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--slide) var(--p),color-mix(in srgb,var(--text) 25%,transparent) var(--p))}
