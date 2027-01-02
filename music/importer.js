@@ -186,14 +186,3 @@ export async function addAll(files, tell) {
   }
   return count;
 }
-
-export async function addSamples(tell) {
-  const list = [['fluffing-a-duck', 'Fluffing a Duck', 'art1', 67.4], ['impact-moderato', 'Impact Moderato', 'art5', 75.7], ['newer-wave', 'Newer Wave', 'art7', 174.6]];
-  const get = async p => { const r = await fetch(`samples/${p}`); if (!r.ok) throw new Error('No connection'); return r.blob(); };
-  for (const [i, [file, title, art, duration]] of list.entries()) {
-    tell(`Adding ${i + 1} of ${list.length}`, i / list.length);
-    const song = await get(`${file}.mp3`), [cover, thumb] = await covers(await get(`${art}.png`));
-    await lib.put({ id: `sample${file.replace(/-/g, '')}`.padEnd(16, '0'), ext: 'mp3', title, artist: 'Kevin MacLeod', album: '', duration, size: song.size, sample: true },
-      new Blob([await song.arrayBuffer()], { type: TYPES.mp3 }), cover, thumb);
-  }
-}

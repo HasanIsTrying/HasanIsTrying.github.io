@@ -60,6 +60,11 @@ h1{font-size:36px;font-weight:800;letter-spacing:-.02em;line-height:1.1;overflow
 .work{height:10px;border-radius:5px;background:color-mix(in srgb,var(--text) 18%,transparent);overflow:hidden;margin:14px 0 4px}
 .work i{display:block;height:100%;background:var(--strong);width:0;transition:width .4s linear}
 .how{padding:10px 20px 6px;color:var(--soft);font-size:14px}
+.t .load{display:flex;align-items:center;gap:8px;font-size:12px;margin-top:3px}
+.load i{flex:none;width:84px;height:5px;border-radius:3px;overflow:hidden;background:color-mix(in srgb,var(--text) 18%,transparent)}
+.load u{display:block;height:100%;background:var(--strong);transition:width .5s linear}
+.load em{font-style:normal;overflow:hidden;text-overflow:ellipsis}
+.load.here u{background:#1a9c4b}.load.failed u{background:#d32f2f}
 .saving{padding:0 14px;font-size:14px;color:var(--soft)}
 .match{display:flex;align-items:center;padding-inline-start:10px}
 .match .opt{flex:1;padding-inline-start:10px}

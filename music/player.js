@@ -34,7 +34,7 @@ export const player = {
   sleep: null,                 // null, 'end', or the time it stops
   onChange() {}, onTick() {}, say() {},
   // For songs that are played without being saved here
-  stream() { throw new Error('No server'); }, prepareStream() {}, skipStream() {},
+  stream() { throw new Error('No server'); }, skipStream() {}, hurryStream() {},
 
   get song() { return lib.song(this.queue.current); },
   get position() { return waitingAt ?? (loaded === this.queue.current ? audio.currentTime : 0) ?? 0; },
@@ -151,15 +151,11 @@ function prepare() {
   const streams = [...q.user, ...q.context].slice(0, 5).map(x => x.song).filter(x => lib.song(x)?.stream);
   for (const id of streams.slice(0, 2)) keep.add(id);
   for (const [id, url] of ready) if (!keep.has(id)) { URL.revokeObjectURL(url); ready.delete(id); }
-  const first = [];
   for (const id of keep) {
     const stream = lib.song(id)?.stream;
     if (stream && (!want || Date.now() - (missed.get(id) ?? 0) < 60000)) continue;
-    const song = fetchSong(id).catch(e => { if (stream) missed.set(id, Date.now()); log(`Couldn't prepare ${lib.song(id)?.title}: ${e.message}`); });
-    if (stream) first.push(song);
+    fetchSong(id).catch(e => { if (stream) missed.set(id, Date.now()); log(`Couldn't prepare ${lib.song(id)?.title}: ${e.message}`); });
   }
-  // The ones after that are only for the server to get ready, once it is done with these
-  if (want && streams.length > 2) Promise.all(first).then(() => player.prepareStream(streams.slice(2)));
 }
 
 function show(id, play, at = 0) {
@@ -175,6 +171,7 @@ function show(id, play, at = 0) {
   // iOS only allows sound that starts inside a tap. This keeps the permission while the file opens.
   // A song from the server can take long, so the last one mustn't play on, and a locked phone needs some sound.
   if (play && (!allowed || stream)) { loaded = null; audio.src = SILENCE; audio.play().catch(() => {}); if (stream) lockScreen(); }
+  if (stream && coming.has(id)) player.hurryStream(id);      // it was only being prepared until now
   fetchSong(id).then(u => { if (mine === turn) swap(id, u, want); }, e => { if (mine === turn) problem(e.message); });
 }
 function swap(id, url, play) {
@@ -198,7 +195,7 @@ function begin() {
 function problem(why) {
   const title = player.song?.title ?? 'the song';
   log(`Couldn't play ${title}: ${why}`);
-  player.say(`Couldn't play ${title}`);
+  player.say(`Couldn't play ${title}. ${why}`, 6000);
   switching = false;
   if (want && ++failed <= 5 && player.queue.advance(false)) show(player.queue.current, true);
   else { want = false; failed = 0; }

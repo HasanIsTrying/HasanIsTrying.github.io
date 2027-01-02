@@ -138,6 +138,7 @@ export async function suggest() {
     if (player.queue.source === NAME) player.edit(q => q.renew(lib.data.tries.map(s => s.id)));
     log(`Suggested ${songs.length} songs`);
     loadPictures();
+    loadAhead(true).catch(() => {});
     return songs.length;
   } catch (e) {
     finding.note = e.message;
@@ -169,9 +170,21 @@ export async function loadPictures() {
   } finally { painting = false; }
 }
 
+/* ---------- loading ahead ---------- */
+// The server gets all songs of the list ready, so that each starts soon after a tap
+export const loads = new Map();        // id -> { state, share, why }, as the server says
+const coming = new Map();              // id -> how far a song is that this phone is loading now
+export const share = id => coming.get(id) ?? null;
+export async function loadAhead(start) {
+  const ids = lib.data.tries.map(s => s.id).filter(id => id.startsWith('yt-'));
+  if (!ids.length || !pi.server.address) return;
+  const states = await pi.states(ids, start ? { start: 1 } : {});
+  for (const [id, state] of Object.entries(states)) loads.set(id, state);
+}
+
 /* ---------- playing without saving ---------- */
 player.stream = async song => {
-  const buffer = await pi.download({ ...song, size: 0 });
+  const buffer = await pi.download({ ...song, size: 0 }, share => { coming.set(song.id, share); }, player.queue.current === song.id ? 'now' : 'soon').finally(() => coming.delete(song.id));
   // The picture inside the song is larger than the first one
   if (!song.painted) {
     const inside = readTags(new Uint8Array(buffer)).picture;
@@ -179,10 +192,7 @@ player.stream = async song => {
   }
   return new Blob([buffer], { type: TYPES[song.ext] });
 };
-const asked = new Set();
-player.prepareStream = ids => {
-  for (const id of ids) if (!asked.has(id)) { asked.add(id); pi.prepare(id).catch(() => {}); }
-};
+player.hurryStream = id => { pi.states([id], { now: 1 }).catch(() => {}); };
 player.skipStream = id => {
   if (keeping.has(id)) return false;
   refuse(id);

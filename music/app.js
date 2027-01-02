@@ -1,12 +1,12 @@
 import { lib, ORDERS } from './library.js';
 import { player, log, report } from './player.js';
 import { ALL, ONE, OFF, moveItem } from './queue.js';
-import { addAll, addSamples, addFetched } from './importer.js';
+import { addAll, addFetched } from './importer.js';
 import * as pi from './server.js';
-import { SUGGESTED, NAME, finding, hooks, isKeeping, suggest, suggestWeekly, loadPictures as suggestedPictures, listen, refuse, keep } from './discover.js';
+import { SUGGESTED, NAME, finding, hooks, isKeeping, suggest, suggestWeekly, loadPictures as suggestedPictures, listen, refuse, keep, loads, loadAhead, share as loadShare } from './discover.js';
 import { LANGUAGES, sorting, unsorted, updatePlaylists, sortSongs, choose, tryAgain, pauseWhile } from './lang.js';
 
-export const VERSION = '1.9';
+export const VERSION = '1.10';
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const count = n => `${n} song${n === 1 ? '' : 's'}`;
@@ -60,8 +60,15 @@ const skips = s => s.skips ? `skipped ${s.skips} time${s.skips === 1 ? '' : 's'}
 const plays = s => s.plays ? `${s.plays} play${s.plays === 1 ? '' : 's'}` : 'not played yet';
 const words = (s, more = '') => `<span class="art">${picture(s.id)}</span><span class="t"><b dir="auto">${esc(s.title)}</b>${more ? `<span><bdi>${esc(s.artist)}</bdi>, ${more}</span>` : `<span dir="auto">${esc(s.artist)}</span>`}</span>`;
 const songRow = (s, list = '') => `<div class="sw" data-i="${s.id}"><span class="hint">${line(P.queue)}</span><div class="song${s.id === player.queue.current ? ' on' : ''}"><button class="go" data-a="play" data-i="${s.id}" data-l="${list}">${words(s, list ? '' : order === 'plays' ? plays(s) : order === 'skips' ? skips(s) : '')}</button><button class="ic" data-a="menu" data-i="${s.id}" data-l="${list}" aria-label="More for ${esc(s.title)}">${solid(P.dots)}</button></div></div>`;
+// How far the server is with a song that isn't saved
+function loadState(id) {
+  const now = loadShare(id), { state = 'none', share = 0, why = '' } = loads.get(id) ?? {};
+  if (now !== null) return ['loading', now, 'Loading'];
+  return { here: ['here', 1, 'Ready'], loading: ['loading', 0.1 + 0.85 * share, 'Loading'], waiting: ['waiting', 0, 'Waiting'], failed: ['failed', 1, why || "Couldn't load"] }[state] ?? ['none', 0, 'Not loaded yet'];
+}
+const loadBar = id => { const [state, share, text] = loadState(id); return `<span class="load ${state}" data-load="${id}"><i><u style="width:${Math.round(share * 100)}%"></u></i><em>${esc(text)}</em></span>`; };
 // A song that isn't saved: keep it, or not
-const tryRow = s => `<div class="sw" data-i="${s.id}"><span class="hint">${line(P.queue)}</span><div class="song${s.id === player.queue.current ? ' on' : ''}"><button class="go" data-a="play" data-i="${s.id}" data-l="${SUGGESTED}">${words(s, s.plays ? 'listened' : '')}</button>${isKeeping(s.id) ? '<span class="saving" role="status">Saving</span>' : `<button class="ic" data-a="no" data-i="${s.id}" aria-label="No, remove ${esc(s.title)}">${line(P.x, 22)}</button><button class="ic" data-a="keep" data-i="${s.id}" aria-label="Keep ${esc(s.title)}">${line(P.heart)}</button>`}</div></div>`;
+const tryRow = s => `<div class="sw" data-i="${s.id}"><span class="hint">${line(P.queue)}</span><div class="song${s.id === player.queue.current ? ' on' : ''}"><button class="go" data-a="play" data-i="${s.id}" data-l="${SUGGESTED}">${words(s, s.plays ? 'listened' : '').replace(/<\/span>$/, `${loadBar(s.id)}</span>`)}</button>${isKeeping(s.id) ? '<span class="saving" role="status">Saving</span>' : `<button class="ic" data-a="no" data-i="${s.id}" aria-label="No, remove ${esc(s.title)}">${line(P.x, 22)}</button><button class="ic" data-a="keep" data-i="${s.id}" aria-label="Keep ${esc(s.title)}">${line(P.heart)}</button>`}</div></div>`;
 // "id" is the place in the queue, for the rows that can be tapped to jump there
 const moveRow = (s, w, n, id) => s ? `<div class="song q" data-w="${w}" data-n="${n}"><button class="ic" data-a="drop" data-w="${w}" data-n="${n}" aria-label="Remove ${esc(s.title)}">${line(P.x, 20)}</button>${id ? `<button class="go" data-a="jump" data-w="${w}" data-i="${id}" aria-label="Play ${esc(s.title)} now">${words(s)}</button>` : `<div class="go">${words(s)}</div>`}<button class="ic grip" aria-label="Move ${esc(s.title)}, use arrow keys">${line(P.grip)}</button></div>` : '';
 const mosaic = ids => { const l = ids.slice(0, ids.length > 3 ? 4 : 1); return `<span class="quad${l.length > 1 ? '' : ' one'}">${l.map(i => `<span>${picture(i)}</span>`).join('')}</span>`; };
@@ -70,11 +77,11 @@ const found = () => { const f = search.toLowerCase().trim(); return lib.sorted(o
 const actions = (a, b) => `<div class="acts"><button class="pill" data-a="${a}">${solid(P.play, 18)}Play</button><button class="pill alt" data-a="${b}">${line(P.shuf, 20)}Shuffle</button></div>`;
 
 let toastTimer;
-function say(text) {
+function say(text, time = 2400) {
   $('toast').textContent = text;
   $('toast').classList.add('open');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $('toast').classList.remove('open'), 2400);
+  toastTimer = setTimeout(() => $('toast').classList.remove('open'), time);
 }
 
 /* ---------- screens ---------- */
@@ -83,7 +90,7 @@ function drawSongs() {
   $('install').innerHTML = (isPhone && !home ? `<div class="card tip"><h2>Install it first</h2><p>Tap Share, then Add to Home Screen, and open it from there. Songs you add here in Safari won't show up in the installed app.</p></div>` : '') + loginCard();
   $('songs').innerHTML = progress() + (lib.data.songs.length
     ? (list.length ? actions('all', 'mix') + `<button class="sort" data-a="sort" aria-label="Sort songs, now ${ORDERS[order][0]}">${line(P.sort, 20)}${ORDERS[order][0]}</button>` + list.map(s => songRow(s)).join('') : `<p class="empty">No songs on this phone match that.</p><button class="wide" data-a="fetch">Fetch it from your server</button>`)
-    : busy ? '' : `<p class="empty">No songs yet. Add MP3 or M4A files from this phone, or a .zip with songs in it.</p><button class="wide" data-a="add">Add songs</button><button class="wide alt" data-a="samples">Try 3 sample songs</button>`);
+    : busy ? '' : `<p class="empty">No songs yet. Add MP3 or M4A files from this phone, or a .zip with songs in it.</p><button class="wide" data-a="add">Add songs</button>`);
 }
 const progress = () => busy ? `<div class="card" role="status"><h2>${esc(busy.text)}</h2><p>Keep the app open until it's done.</p><div class="work"><i style="width:${Math.round(busy.share * 100)}%"></i></div></div>` : '';
 // Moves the bar that is on screen, without drawing the page again
@@ -97,11 +104,39 @@ function moveBar(box, text, share) {
 
 const daysLeft = () => Math.ceil((lib.data.suggested + 7 * 864e5 - Date.now()) / 864e5);
 const suggestedTile = () => `<button class="pl" data-a="list" data-i="${SUGGESTED}">${lib.data.tries.length ? mosaic(lib.data.tries.map(s => s.id)) : `<span class="quad one"><span>${line(P.star, 56)}</span></span>`}<span class="t"><b>${NAME}</b><span>${finding.now ? 'Finding songs' : lib.data.tries.length ? count(lib.data.tries.length) : 'New every week'}</span></span></button>`;
+function readyText() {
+  const all = lib.data.tries.map(s => loadState(s.id)[0]), n = k => all.filter(x => x === k).length;
+  return `${n('here')} of ${all.length} ready to play${n('failed') ? `, ${n('failed')} couldn't load. Tap one to try it again` : n('here') < all.length ? '. The others take longer to start' : ''}.`;
+}
+// Moves the bars that are on screen. Asks the server every two seconds, while the list is open
+let polling = false;
+function moveLoads() {
+  for (const box of document.querySelectorAll('[data-load]')) {
+    const [state, share, text] = loadState(box.dataset.load);
+    box.className = `load ${state}`;
+    box.querySelector('u').style.width = `${Math.round(share * 100)}%`;
+    if (box.lastElementChild.textContent !== text) box.lastElementChild.textContent = text;
+  }
+  if ($('ready')) $('ready').textContent = readyText();
+}
+async function pollLoads() {
+  if (polling) return;
+  polling = true;
+  let start = true;
+  while (!document.hidden && view === 'list' && openList === SUGGESTED && pi.server.address && lib.data.tries.length) {
+    const login = pi.server.login;
+    try { await loadAhead(start); start = false; if (login !== pi.server.login && still()) drawSuggested(); } catch (e) { if (e.old) break; }
+    for (let n = 0; n < 4; n++) { moveLoads(); await new Promise(ok => setTimeout(ok, 500)); }
+  }
+  polling = false;
+}
 function drawSuggested() {
+  pollLoads();
   const songs = lib.data.tries, days = daysLeft();
   $('v-list').innerHTML = `<div class="top"><div class="row1"><button class="ic" data-a="back" aria-label="Back to playlists" style="margin-left:-12px">${line(P.back)}</button></div><h1>${NAME}</h1><p>${songs.length ? `${count(songs.length)}. ` : ''}${lib.data.suggested && days > 0 ? `New ones in ${days} day${days === 1 ? '' : 's'}` : 'New ones every week'}</p></div>`
     + (finding.now ? `<div class="card" role="status"><h2>Finding songs for you</h2><p>It takes about a minute. Keep the app open.</p><div class="work"><i style="width:${Math.round(finding.share * 100)}%"></i></div></div>` : finding.note ? `<div class="card"><h2>That didn't work</h2><p>${esc(finding.note)}</p></div>` : '')
     + loginCard()
+    + (songs.length ? `<p class="how" id="ready">${readyText()}</p>` : '')
     + (songs.length ? actions('tplay', 'tmix') + `<p class="how">These play from your server and aren't saved on this phone. Tap the heart to keep one. Skip one early or tap the X and it's gone for good.</p>` + songs.map(tryRow).join('')
       : finding.now ? '' : `<p class="empty">${pi.server.address ? 'Songs you may like, picked from what you play most. They play without being saved, and you keep the ones you like.' : 'This needs your song server. Connect it first.'}</p>`)
     + (finding.now ? '' : pi.server.address ? `<button class="wide" data-a="suggest">Find 30 new songs now</button>${songs.length ? '<p class="how">Songs you listened to stay until you decide. The others make room for new ones.</p>' : ''}` : '<button class="wide" data-a="serverset">Set up the song server</button>');
@@ -153,8 +188,7 @@ function drawMore() {
     + loginCard() + serverCard()
     + languageCard()
     + `<div class="card"><h2>Theme</h2><div class="themes">${Object.entries(THEMES).map(([id, [name]]) => { const c = colors(id); return `<button data-a="theme" data-v="${id}" aria-pressed="${id === theme}"><i style="background:${c.page}"><u style="height:26px;background:${c.header}"></u><u style="margin:10px 10px 0;height:8px;border-radius:4px;background:${c.text}"></u><u style="margin:7px 34px 0 10px;height:8px;border-radius:4px;background:${c.soft}"></u><u style="margin:9px 8px 0;height:18px;border-radius:7px;background:${c.player}"></u></i>${esc(name)}</button>`; }).join('')}</div></div>`
-    + (lib.data.songs.some(s => s.sample) ? `<div class="card"><h2>Sample songs</h2><p>Music by Kevin MacLeod (incompetech.com), licensed under Creative Commons By Attribution 4.0.</p><button class="wide alt" data-a="nosamples">Remove sample songs</button></div>`
-      : `<div class="card"><h2>Sample songs</h2><p>Three free songs to try the app with. They need a connection once.</p><button class="wide alt" data-a="samples">Add sample songs</button></div>`)
+    + (lib.data.songs.some(s => s.sample) ? `<div class="card"><h2>Sample songs</h2><p>Music by Kevin MacLeod (incompetech.com), licensed under Creative Commons By Attribution 4.0.</p><button class="wide alt" data-a="nosamples">Remove sample songs</button></div>` : '')
     + `<div class="card"><h2>Playback report</h2><p>If the music ever stops by itself, copy this and send it to Claude. It lists song names and times.</p><button class="wide alt" data-a="report">Copy report</button></div>`
     + `<p class="empty" style="font-size:14px">Version ${VERSION}</p>`;
 }
@@ -196,7 +230,7 @@ function tick() {
   const s = $('seek');
   if (s && !dragSeek) { s.value = share * 1000; showSeek(share); }
   if ($('slt')) $('slt').textContent = sleepText();
-  const by = player.loading ? 'Getting it from your server' : player.song?.artist;
+  const by = player.loading ? `Getting it from your server, ${Math.round((loadShare(player.queue.current) ?? 0) * 100)}%` : player.song?.artist;
   if ($('by') && $('by').textContent !== by) $('by').textContent = by;
   for (const [b, z] of [[$('miniplay'), 26], [$('bigplay'), 34]]) if (b && b.dataset.s !== String(player.playing)) {
     b.dataset.s = player.playing;
@@ -224,6 +258,7 @@ function draw() {
 let shown = '';
 player.onChange = () => {
   if (document.hidden) return;
+  awake();
   for (const r of document.querySelectorAll('.sw')) r.lastElementChild.classList.toggle('on', r.dataset.i === player.queue.current);
   const s = player.song, now = JSON.stringify([s?.id, s?.title, s?.artist, player.queue.source, player.queue.shuffled, player.queue.repeat, training, s?.stream, s && isKeeping(s.id)]);
   if (now !== shown || !s) { shown = now; drawNow(); } else tick();
@@ -312,14 +347,19 @@ function showNow(open) {
   document.querySelector('meta[name=theme-color]').content = colors(theme)[open ? 'player' : 'header'];
   awake();
 }
-// Training: keep the screen on while the big buttons show
-let lock = null;
+// Keeps the screen on while songs are on their way to this phone, and in training while the big
+// buttons show. iOS lets go of it when the app is left, so it is asked for again afterwards
+let lock = null, locking = false;
 async function awake() {
-  const need = training && nowOpen && !document.hidden;
+  const need = () => !document.hidden && (!!busy || finding.now || player.loading || lib.data.tries.some(s => isKeeping(s.id)) || (training && nowOpen));
+  if (locking || need() === !!lock) return;
+  locking = true;
   try {
-    if (need && !lock) { lock = await navigator.wakeLock?.request('screen') ?? null; lock?.addEventListener('release', () => { lock = null; }); }
-    if (!need && lock) await lock.release();
-  } catch {}
+    if (need()) { lock = await navigator.wakeLock?.request('screen') ?? null; lock?.addEventListener('release', () => { lock = null; }); }
+    else await lock.release();
+  } catch { locking = false; return; }
+  locking = false;
+  if (lock ? !need() : need() && navigator.wakeLock) awake();       // things changed meanwhile
 }
 document.addEventListener('visibilitychange', () => { awake(); if (!document.hidden) checkLogin(); if (!document.hidden && navigator.serviceWorker) navigator.serviceWorker.getRegistration().then(r => r?.update()).catch(() => {}); });
 
@@ -387,8 +427,7 @@ async function bring(work) {
   busy = { text: 'Getting ready', share: 0 };
   navigator.storage?.persist?.().catch(() => {});
   draw();
-  let keep = null;
-  try { keep = await navigator.wakeLock?.request('screen'); } catch {}
+  awake();
   try {
     return await work((text, share) => {
       busy = { text, share };
@@ -400,7 +439,7 @@ async function bring(work) {
     say(e.name === 'QuotaExceededError' ? 'This phone is out of space' : `That didn't work. ${e.message}`);
   } finally {
     busy = null;
-    keep?.release?.().catch(() => {});
+    awake();
     measure();
     if (!player.queue.current && lib.data.songs.length) player.start();
     updatePlaylists().then(() => { draw(); sortSongs(); });
@@ -513,7 +552,6 @@ const A = {
   },
   serveroff() { pi.remember('', ''); closeSheet(); draw(); say('Disconnected'); },
   add: () => busy ? say('Still adding songs') : $('files').click(),
-  async samples() { await bring(tell => addSamples(tell).then(() => true)) && say('Added 3 sample songs'); },
   async nosamples() { await player.delete(lib.data.songs.filter(s => s.sample).map(s => s.id)); draw(); say('Removed the sample songs'); },
   async allow() { await lib.forgetDeleted(); await updatePlaylists(); drawMore(); say('Allowed'); },
   theme(d) { theme = d.v; remember('mp.theme', theme); paint(); drawMore(); },
@@ -765,6 +803,7 @@ document.addEventListener('contextmenu', e => { if (e.target.closest('.sw, .now'
 /* ---------- suggested songs ---------- */
 const still = () => !document.hidden && !dragging && !paging && !editing && !g;
 hooks.changed = () => {
+  awake();
   if (!still()) return;
   if (view === 'lists') drawLists();
   else if (view === 'list' && openList === SUGGESTED && !(finding.now && moveBar('v-list', 'Finding songs for you', finding.share))) drawSuggested();
@@ -772,7 +811,7 @@ hooks.changed = () => {
 };
 hooks.kept = () => { measure(); updatePlaylists().then(() => { if (still()) draw(); sortSongs(); }); };
 const weekly = () => suggestWeekly().then(n => { if (n) say(`${count(n)} new in ${NAME}`); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) weekly(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { weekly(); if (view === 'list' && openList === SUGGESTED) pollLoads(); } });
 
 /* ---------- start ---------- */
 $('fetchtop').innerHTML = line(P.fetch, 24);
@@ -785,7 +824,7 @@ measure();
 carryOn();
 checkLogin();
 suggestedPictures();
-setTimeout(weekly, 4000);      // first let the app open
+setTimeout(() => { weekly(); loadAhead(true).catch(() => {}); }, 4000);      // first let the app open
 
 // Works offline, and picks up new versions by itself
 if ('serviceWorker' in navigator) {
